@@ -48,7 +48,7 @@ members = [
   "logact/commit_service/proto",
   "logact/commit_service/tests",
 ]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
 license = "MIT"
