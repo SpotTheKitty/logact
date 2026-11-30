@@ -92,4 +92,8 @@ where
     fn policy_controller(&self) -> Self::Controller {
         self.policy_controller.clone()
     }
+
+    fn runs_voters(&self) -> bool {
+        false
+    }
 }

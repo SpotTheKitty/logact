@@ -11,10 +11,13 @@
 //! suite composes with the full AgentBus backend matrix (see `variants.rs`). The
 //! environment-agnostic traits live in the shared `conformance` crate.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use agent_bus_proto_rust::agent_bus::DeciderPolicy;
+use agent_bus_proto_rust::agent_bus::VoterConfig;
+use agent_bus_proto_rust::agent_bus::voter_config;
 use agentbus_api::AgentBus;
 use agentbus_api::AgentbusLogger;
 use agentbus_api::Environment;
@@ -39,6 +42,10 @@ use logact_commit_service_v1::CommitServiceV1;
 use logact_commit_service_v1::DelegatingVoterFactory;
 use logact_commit_service_v1::StaticConfigPolicyProvider;
 use logact_commit_service_v1::SynchronousRegisterProvider;
+use rule_based_voter_proto_rust::rule_based_voter::RuleBasedVoterConfig;
+use rule_based_voter_proto_rust::rule_based_voter::VoterRule;
+use rule_based_voter_proto_rust::rule_based_voter::VoterRuleAction;
+use rule_based_voter_proto_rust::rule_based_voter::VoterRuleMatchType;
 
 use crate::simulator::Simulator;
 
@@ -149,6 +156,39 @@ pub trait DeciderPolicyFixture: CommitServiceTestFixture {
     fn supports_first_boolean_wins(&self) -> bool {
         true
     }
+
+    /// Whether its services run the policy's voters, rather than modelling
+    /// only the decider.
+    fn runs_voters(&self) -> bool {
+        true
+    }
+}
+
+/// A stateless rule-based voter that denies intentions containing `marker`
+/// and approves the rest.
+pub fn denying_voter(marker: &str) -> VoterConfig {
+    VoterConfig {
+        config: Some(voter_config::Config::RuleBased(RuleBasedVoterConfig {
+            rules: vec![VoterRule {
+                pattern: marker.to_string(),
+                action: VoterRuleAction::VoterRuleDeny as i32,
+                match_type: VoterRuleMatchType::VoterRuleSubstring as i32,
+                reason: format!("contains {marker:?}"),
+                ..Default::default()
+            }],
+            default_action: VoterRuleAction::VoterRuleAllow as i32,
+        })),
+    }
+}
+
+/// A stateless rule-based voter that approves every intention.
+pub fn approving_voter() -> VoterConfig {
+    VoterConfig {
+        config: Some(voter_config::Config::RuleBased(RuleBasedVoterConfig {
+            rules: Vec::new(),
+            default_action: VoterRuleAction::VoterRuleAllow as i32,
+        })),
+    }
 }
 
 /// A fixture that can observe where its services' checkpoints end.
@@ -257,6 +297,12 @@ pub trait SettableDeciderPolicy {
     fn read_decider_policy(
         &self,
     ) -> impl std::future::Future<Output = anyhow::Result<(DeciderPolicy, i64)>>;
+
+    /// Replace the desired voters, keeping the decider policy.
+    fn set_voters(
+        &self,
+        voters: HashMap<String, VoterConfig>,
+    ) -> impl std::future::Future<Output = anyhow::Result<i64>>;
 }
 
 async fn set_register_decider_policy<R: PolicyRegister>(
@@ -265,6 +311,17 @@ async fn set_register_decider_policy<R: PolicyRegister>(
 ) -> anyhow::Result<i64> {
     let mut current = register.read_validated().await?;
     current.state.decider_policy = Some(policy as i32);
+    Ok(register
+        .set_policy(&current.state, Some(current.version))
+        .await?)
+}
+
+async fn set_register_voters<R: PolicyRegister>(
+    register: &R,
+    voters: HashMap<String, VoterConfig>,
+) -> anyhow::Result<i64> {
+    let mut current = register.read_validated().await?;
+    current.state.voters = voters;
     Ok(register
         .set_policy(&current.state, Some(current.version))
         .await?)
@@ -289,6 +346,10 @@ impl<S: Storage> SettableDeciderPolicy for StoragePolicyRegister<S> {
     async fn read_decider_policy(&self) -> anyhow::Result<(DeciderPolicy, i64)> {
         read_register_decider_policy(self).await
     }
+
+    async fn set_voters(&self, voters: HashMap<String, VoterConfig>) -> anyhow::Result<i64> {
+        set_register_voters(self, voters).await
+    }
 }
 
 impl<S: Storage, L: AgentbusLogger, E: Environment> SettableDeciderPolicy
@@ -300,5 +361,9 @@ impl<S: Storage, L: AgentbusLogger, E: Environment> SettableDeciderPolicy
 
     async fn read_decider_policy(&self) -> anyhow::Result<(DeciderPolicy, i64)> {
         read_register_decider_policy(self).await
+    }
+
+    async fn set_voters(&self, voters: HashMap<String, VoterConfig>) -> anyhow::Result<i64> {
+        set_register_voters(self, voters).await
     }
 }

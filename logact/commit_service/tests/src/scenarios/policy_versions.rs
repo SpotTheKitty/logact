@@ -14,12 +14,17 @@ mod defs {
     use agent_bus_proto_rust::agent_bus::BusEntry;
     use agent_bus_proto_rust::agent_bus::Control;
     use agent_bus_proto_rust::agent_bus::DeciderPolicy;
+    use agent_bus_proto_rust::agent_bus::Intention;
+    use agent_bus_proto_rust::agent_bus::Payload;
     use agent_bus_proto_rust::agent_bus::base_engine_control;
     use agent_bus_proto_rust::agent_bus::control;
     use agent_bus_proto_rust::agent_bus::intention;
     use agent_bus_proto_rust::agent_bus::payload;
+    use agentbus_api::AgentBus;
+    use agentbus_api::AppendRequest;
     use agentbus_api::Environment;
     use agentbus_tests::common::helpers::read_linearizable_snapshot;
+    use agentbus_tests::decisions::first_decisions;
     use anyhow::Context as _;
     use anyhow::Result;
     use futures::StreamExt as _;
@@ -95,6 +100,95 @@ mod defs {
         )
         .await;
         verify_policy_version_outcomes(&entries, outcomes.into_iter().flatten())
+    }
+
+    /// Intentions appended with explicit policy-version constraints are
+    /// decided against the policy version applied at their position: a
+    /// required version must match it exactly, and a minimum must not exceed it.
+    #[scenario]
+    pub async fn run_test_explicit_policy_version_constraints<F: DeciderPolicyFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        use intention::PolicyVersionConstraint::MinimumPolicyVersion;
+        use intention::PolicyVersionConstraint::RequiredPolicyVersion;
+
+        let version = fixture
+            .policy_controller()
+            .set_decider_policy(DeciderPolicy::OnByDefault)
+            .await?;
+        let service = fixture.create_impl();
+        let bus_id = format!(
+            "explicit-constraints-{}",
+            fixture.get_env().with_rng(|rng| rng.random::<u64>())
+        );
+        let initial = service
+            .commit_intention(CommitIntentionCommand {
+                bus_id: agentbus_api::BusId {
+                    agent_bus_id: bus_id.clone(),
+                },
+                intention: intention::Intention::StringIntention("initial".to_string()),
+            })
+            .await?;
+        anyhow::ensure!(initial.approved, "ON_BY_DEFAULT must approve");
+
+        let mut expected = Vec::new();
+        for (constraint, satisfied) in [
+            (RequiredPolicyVersion(version), true),
+            (RequiredPolicyVersion(version - 1), false),
+            (RequiredPolicyVersion(version + 1), false),
+            (MinimumPolicyVersion(version - 1), true),
+            (MinimumPolicyVersion(version), true),
+            (MinimumPolicyVersion(version + 1), false),
+        ] {
+            let position = service
+                .agent_bus()
+                .append(AppendRequest {
+                    bus_id: Some(agentbus_api::BusId {
+                        agent_bus_id: bus_id.clone(),
+                    }),
+                    payload: Some(Payload {
+                        payload: Some(payload::Payload::Intention(Intention {
+                            intention: Some(intention::Intention::StringIntention(format!(
+                                "{constraint:?}"
+                            ))),
+                            policy_version_constraint: Some(constraint),
+                            ..Default::default()
+                        })),
+                    }),
+                })
+                .await?
+                .log_position;
+            expected.push((position, constraint, satisfied));
+        }
+        let drive = service
+            .commit_intention(CommitIntentionCommand {
+                bus_id: agentbus_api::BusId {
+                    agent_bus_id: bus_id.clone(),
+                },
+                intention: intention::Intention::StringIntention("drive".to_string()),
+            })
+            .await?;
+        anyhow::ensure!(drive.approved, "ON_BY_DEFAULT must approve");
+
+        let (entries, _) = read_linearizable_snapshot(
+            service.agent_bus(),
+            bus_id,
+            0,
+            None,
+            fixture.get_env().as_ref(),
+            Some(64),
+        )
+        .await;
+        let decisions = first_decisions(&entries);
+        for (position, constraint, satisfied) in expected {
+            let decided = decisions.get(&position).map(|decision| decision.approved);
+            anyhow::ensure!(
+                decided == Some(satisfied),
+                "{constraint:?} at policy version {version}: expected approved={satisfied}, \
+                 decided {decided:?}"
+            );
+        }
+        Ok(())
     }
 
     fn verify_policy_version_outcomes(

@@ -7,10 +7,12 @@
 
 //! Lease-backed policies for the existing commit-service fixture matrix.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use agent_bus_proto_rust::agent_bus::DeciderPolicy;
+use agent_bus_proto_rust::agent_bus::VoterConfig;
 use agentbus_api::Environment;
 use agentbus_simulator::Simulator;
 use logact_commit_service_engine::InMemoryStorage;
@@ -68,5 +70,16 @@ impl<R: PolicyRegister, E: Environment> SettableDeciderPolicy for LeaseBasedPoli
             .decider_policy
             .expect("lease register validation requires a decider policy");
         Ok((DeciderPolicy::try_from(raw)?, current.version))
+    }
+
+    async fn set_voters(&self, voters: HashMap<String, VoterConfig>) -> anyhow::Result<i64> {
+        loop {
+            let mut current = self.read_validated().await?;
+            current.state.voters = voters.clone();
+            match self.set_policy(&current.state, Some(current.version)).await {
+                Err(PolicyRegisterError::ConcurrentUpdate { .. }) => continue,
+                result => return Ok(result?),
+            }
+        }
     }
 }

@@ -301,6 +301,10 @@ where
     fn supports_first_boolean_wins(&self) -> bool {
         self.inner.supports_first_boolean_wins()
     }
+
+    fn runs_voters(&self) -> bool {
+        self.inner.runs_voters()
+    }
 }
 
 #[cfg(test)]

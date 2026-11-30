@@ -12,15 +12,12 @@ use agentbus_api::Environment;
 use agentbus_simulator::Simulator;
 use agentbus_tests::fixtures::AgentBusTestFixture;
 use agentbus_tests::fixtures::simtest::ChainedAgentBusBuggyPollFixture;
-use agentbus_tests::fixtures::simtest::FaultInjectingFixture;
-use agentbus_tests::fixtures::simtest::SimpleMemoryFixture;
 use anyhow::Result;
 use conformance::ConformanceFixture;
 use conformance::SimulatorFixture;
 use conformance::TestConfig;
 use logact_commit_service_tests::fixtures::BuggyStalePositionCommitServiceFixture;
 use logact_commit_service_tests::fixtures::CommitServiceTestFixture;
-use logact_commit_service_tests::fixtures::CommitServiceV1CountingVoterFixture;
 use rand::RngExt as _;
 
 use crate::agentbus::AgentBusCounterImplementation;
@@ -186,8 +183,3 @@ where
 pub type BuggyPollCounterFixture = SkipCommitsCounterFixture<ChainedAgentBusBuggyPollFixture>;
 pub type BuggyCommitServiceCounterFixture =
     CommitServiceCounterFixture<BuggyStalePositionCommitServiceFixture>;
-pub type CountingVoterCounterFixture =
-    CommitServiceCounterFixture<CommitServiceV1CountingVoterFixture<SimpleMemoryFixture>>;
-pub type FaultyCountingVoterCounterFixture = CommitServiceCounterFixture<
-    CommitServiceV1CountingVoterFixture<FaultInjectingFixture<SimpleMemoryFixture>>,
->;

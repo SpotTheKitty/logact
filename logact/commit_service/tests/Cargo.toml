@@ -41,6 +41,7 @@ logact_commit_service_v1 = { version = "0.1.0", path = "../impls/v1" }
 logact_local_server_lib = { version = "0.1.0", path = "../grpc/local_server" }
 paste = "1.0.14"
 rand = "0.10.3"
+rule-based-voter-proto-rust = { path = "../../../bus/voters/rule-based/proto" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 tonic = { version = "0.14.9", features = ["codegen", "gzip", "tls-native-roots", "tls-ring", "tls-webpki-roots", "transport"] }

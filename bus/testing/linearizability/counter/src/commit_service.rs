@@ -16,6 +16,7 @@ use agent_bus_proto_rust::agent_bus::BlockingPollRequest;
 use agent_bus_proto_rust::agent_bus::BusEntry;
 use agent_bus_proto_rust::agent_bus::BusId;
 use agent_bus_proto_rust::agent_bus::CheckTailRequest;
+use agent_bus_proto_rust::agent_bus::DeciderPolicy;
 use agent_bus_proto_rust::agent_bus::intention;
 use agentbus_api::AgentBus;
 use agentbus_api::Environment;
@@ -37,6 +38,9 @@ use logact_commit_service_api::CommitError;
 use logact_commit_service_api::CommitIntentionCommand;
 use logact_commit_service_api::CommitSvc;
 use logact_commit_service_tests::fixtures::CommitServiceTestFixture;
+use logact_commit_service_tests::fixtures::DeciderPolicyFixture;
+use logact_commit_service_tests::fixtures::SettableDeciderPolicy as _;
+use logact_commit_service_tests::fixtures::denying_voter;
 use rand::RngExt as _;
 
 use crate::agentbus::outcome_unknown;
@@ -408,11 +412,24 @@ fn verify_log_evidence(
     Ok(landed)
 }
 
+/// Run a counter under `FIRST_BOOLEAN_WINS` with a voter that denies every
+/// decrement, so increments commit and decrements abort.
 pub async fn run_counter_with_denials<F>(fixture: Rc<F>) -> Result<()>
 where
-    F: CommitServiceTestFixture<Env = Simulator>,
+    F: DeciderPolicyFixture<Env = Simulator>,
     F::Impl: 'static,
 {
+    fixture
+        .set_decider_policy(DeciderPolicy::FirstBooleanWins)
+        .await?;
+    let decrement = format!("|{}", CounterOperation::Decrement.name());
+    fixture
+        .policy_controller()
+        .set_voters(HashMap::from([(
+            "deny-decrements".to_string(),
+            denying_voter(&decrement),
+        )]))
+        .await?;
     let environment = fixture.get_env();
     let write_count = environment.with_rng(|rng| rng.random_range(6..12));
     let operations = (0..write_count)
@@ -423,7 +440,11 @@ where
                 CounterOperation::Decrement
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let increments = operations
+        .iter()
+        .filter(|operation| **operation == CounterOperation::Increment)
+        .count();
     let implementation = Rc::new(CommitServiceCounterImplementation::new(fixture));
     let clients = implementation.clients.clone();
     run_linearizability_test(vec![Client::new("counter", operations)], implementation).await?;
@@ -438,11 +459,9 @@ where
         .filter(|(_, approved)| *approved == Some(false))
         .count();
     anyhow::ensure!(
-        log.len() == write_count
-            && committed == write_count.div_ceil(2)
-            && aborted == write_count / 2,
-        "modulus-2 voter should commit ceil(N/2) and abort floor(N/2) of N={write_count}: \
-         got committed={committed}, aborted={aborted}"
+        log.len() == write_count && committed == increments && aborted == write_count - increments,
+        "of {write_count} writes, the {increments} increments should commit and the rest \
+         abort: got committed={committed}, aborted={aborted}"
     );
     Ok(())
 }

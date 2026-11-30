@@ -20,6 +20,7 @@ mod defs {
     use linearizability::object::LinearizableObject;
     use linearizability::object::run_linearizability_test;
     use logact_commit_service_api::CommitError;
+    use logact_commit_service_tests::fixtures::DeciderPolicyFixture;
 
     use crate::commit_service::CommitServiceCounter;
     use crate::commit_service::run_counter_with_denials as execute_counter_with_denials;
@@ -194,18 +195,45 @@ mod defs {
     }
 
     #[scenario_for(
-        counter_suite::fixtures::CountingVoterCounterFixture,
-        suffix = v1_counting_voter_simple_memory,
+        counter_suite::fixtures::CommitServiceCounterFixture<
+            logact_commit_service_tests::fixtures::CommitServiceV1Fixture<agentbus_tests::fixtures::simtest::SimpleMemoryFixture>
+        >,
+        suffix = v1_simple_memory,
         sim_only
     )]
     #[scenario_for(
-        counter_suite::fixtures::FaultyCountingVoterCounterFixture,
-        suffix = v1_counting_voter_fault,
+        counter_suite::fixtures::CommitServiceCounterFixture<
+            logact_commit_service_tests::fixtures::CommitServiceV1Fixture<
+                agentbus_tests::fixtures::simtest::FaultInjectingFixture<agentbus_tests::fixtures::simtest::SimpleMemoryFixture>
+            >
+        >,
+        suffix = v1_fault,
+        sim_only
+    )]
+    #[scenario_for(
+        counter_suite::fixtures::CommitServiceCounterFixture<
+            logact_commit_service_tests::fixtures::ReplayCommitServiceFixture<
+                agentbus_tests::fixtures::simtest::SimpleMemoryFixture,
+                logact_commit_service_tests::fixtures::replay::SharedStorage,
+            >
+        >,
+        suffix = replay_simple_memory,
+        sim_only
+    )]
+    #[scenario_for(
+        counter_suite::fixtures::CommitServiceCounterFixture<
+            logact_commit_service_tests::fixtures::ReplayCommitServiceFixture<
+                agentbus_tests::fixtures::simtest::FaultInjectingFixture<agentbus_tests::fixtures::simtest::SimpleMemoryFixture>,
+                logact_commit_service_tests::fixtures::replay::SharedStorage,
+            >
+        >,
+        suffix = replay_fault,
         sim_only
     )]
     pub async fn run_counter_with_denials<F>(fixture: &F) -> Result<()>
     where
         F: CommitServiceCounterTestFixture,
+        F::Inner: DeciderPolicyFixture,
         <F::Inner as ConformanceFixture>::Impl: 'static,
     {
         execute_counter_with_denials(fixture.inner()).await

@@ -36,7 +36,7 @@ pub enum CounterError {
 pub type CounterOutput = std::result::Result<i64, CounterError>;
 
 impl CounterOperation {
-    const fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Increment => "inc",
             Self::Decrement => "dec",
