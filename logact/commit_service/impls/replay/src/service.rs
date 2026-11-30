@@ -37,7 +37,7 @@ use crate::drive::Drive;
 use crate::drive::apply_error;
 use crate::player::append;
 
-/// A commit service that materializes the log through V1's voters and decider,
+/// A commit service that materializes the log through its voters and decider,
 /// resuming from whatever checkpoint `C` holds.
 #[derive(Clone)]
 pub struct ReplayCommitService<T, F, P, C> {
@@ -130,7 +130,7 @@ where
             })?;
         let payload = policy_batch_payload(batch);
         let position = append(&self.bus, &request.bus_id, payload.clone()).await?;
-        // As in V1, checkpoint a fresh bus at its initial policy, so the first
+        // Checkpoint a fresh bus at its initial policy, so the first
         // drive plans against it.
         if position == 0 {
             let mut state = ReplayState::default();

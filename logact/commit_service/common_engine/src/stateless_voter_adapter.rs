@@ -75,12 +75,7 @@ impl StatelessVoterAdapter {
 
 #[async_trait::async_trait(?Send)]
 impl Applicator for StatelessVoterAdapter {
-    async fn apply(
-        &self,
-        bus_id: &str,
-        entry: &BusEntry,
-        _context: &mut (),
-    ) -> Result<Option<Payload>, ApplyError> {
+    async fn apply(&self, bus_id: &str, entry: &BusEntry) -> Result<Option<Payload>, ApplyError> {
         let position = entry
             .header
             .as_ref()
@@ -221,7 +216,7 @@ mod tests {
     #[test]
     fn intention_produces_vote_carrying_voter_verdict() {
         let adapter = test_adapter(FixedVoter(true), "42");
-        let out = block_on(adapter.apply("bus-1", &intention_entry(7, "do X"), &mut ())).unwrap();
+        let out = block_on(adapter.apply("bus-1", &intention_entry(7, "do X"))).unwrap();
         let vote = match out.and_then(|p| p.payload) {
             Some(payload::Payload::Vote(v)) => v,
             other => panic!("expected a Vote payload, got {other:?}"),
@@ -253,17 +248,15 @@ mod tests {
     #[test]
     fn rejecting_voter_produces_false_vote() {
         let adapter = test_adapter(FixedVoter(false), "42");
-        let out = block_on(adapter.apply("bus-1", &intention_entry(1, "do Y"), &mut ())).unwrap();
+        let out = block_on(adapter.apply("bus-1", &intention_entry(1, "do Y"))).unwrap();
         assert_eq!(vote_verdict(out), Some(false));
     }
 
     #[test]
     fn voter_receives_bus_id() {
         let adapter = test_adapter(BusIdVoter, "42");
-        let allowed =
-            block_on(adapter.apply("allowed-bus", &intention_entry(1, "do Y"), &mut ())).unwrap();
-        let denied =
-            block_on(adapter.apply("other-bus", &intention_entry(1, "do Y"), &mut ())).unwrap();
+        let allowed = block_on(adapter.apply("allowed-bus", &intention_entry(1, "do Y"))).unwrap();
+        let denied = block_on(adapter.apply("other-bus", &intention_entry(1, "do Y"))).unwrap();
         assert_eq!(vote_verdict(allowed), Some(true));
         assert_eq!(vote_verdict(denied), Some(false));
     }
@@ -286,7 +279,7 @@ mod tests {
                 })),
             }),
         };
-        let out = block_on(adapter.apply("bus-1", &entry, &mut ())).unwrap();
+        let out = block_on(adapter.apply("bus-1", &entry)).unwrap();
         assert!(
             out.is_none(),
             "non-Intention entries should produce no payload"
@@ -309,9 +302,7 @@ mod tests {
             }),
         };
         assert!(
-            block_on(adapter.apply("bus-1", &entry, &mut ()))
-                .unwrap()
-                .is_none(),
+            block_on(adapter.apply("bus-1", &entry)).unwrap().is_none(),
             "a non-string intention should produce no payload"
         );
     }
@@ -330,7 +321,7 @@ mod tests {
         };
         assert!(
             matches!(
-                block_on(adapter.apply("bus-1", &entry, &mut ())).unwrap_err(),
+                block_on(adapter.apply("bus-1", &entry)).unwrap_err(),
                 ApplyError::MissingHeader
             ),
             "an entry without a header must be rejected"
@@ -346,12 +337,12 @@ mod tests {
             "7",
         );
         let entry = intention_entry(4, "x");
-        let first = block_on(adapter.apply("bus-1", &entry, &mut ())).unwrap();
-        let repeated = block_on(adapter.apply("bus-1", &entry, &mut ())).unwrap();
+        let first = block_on(adapter.apply("bus-1", &entry)).unwrap();
+        let repeated = block_on(adapter.apply("bus-1", &entry)).unwrap();
         assert_ne!(first, repeated);
 
         let restarted = test_adapter(FixedVoter(false), "7");
-        let retry = block_on(restarted.apply("bus-1", &entry, &mut ())).unwrap();
+        let retry = block_on(restarted.apply("bus-1", &entry)).unwrap();
         assert_eq!(vote_verdict(first), Some(true));
         assert_eq!(vote_verdict(retry), Some(false));
     }
@@ -371,14 +362,10 @@ mod tests {
             vote_entry(8, 4, "7", true),
             vote_entry(9, 4, "other", false),
         ] {
-            assert!(
-                block_on(adapter.apply("bus-1", &entry, &mut ()))
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(block_on(adapter.apply("bus-1", &entry)).unwrap().is_none());
         }
         assert_eq!(voter.calls.get(), 0);
-        let replay = block_on(adapter.apply("bus-1", &intention_entry(4, "x"), &mut ())).unwrap();
+        let replay = block_on(adapter.apply("bus-1", &intention_entry(4, "x"))).unwrap();
         assert_eq!(vote_verdict(replay), Some(true));
         assert_eq!(voter.calls.get(), 1);
     }

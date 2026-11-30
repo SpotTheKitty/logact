@@ -12,8 +12,8 @@ mod defs {
     //! `commit_intention`, because the engine reads the register on the critical path
     //! of every propose.
     //!
-    //! Pinned with `#[scenario_for]` to the register-backed fixtures (a single V1
-    //! engine and a router), to exercise their shared policy register.
+    //! Pinned with `#[scenario_for]` to the register-backed fixtures (a single
+    //! replay service and a router), to exercise their shared policy register.
 
     use agent_bus_proto_rust::agent_bus::DeciderPolicy;
     use agent_bus_proto_rust::agent_bus::intention as proto_intention;
@@ -39,7 +39,7 @@ mod defs {
     /// Install `OFF_BY_DEFAULT` and confirm the next intention is denied, then
     /// `ON_BY_DEFAULT` and confirm it is approved — i.e. the engine decides each
     /// intention under whatever the register holds at propose time.
-    #[scenario_for(CommitServiceV1Fixture<SimpleMemoryFixture>, suffix = v1_simple_memory, sim_only)]
+    #[scenario_for(ReplayCommitServiceFixture<SimpleMemoryFixture, SharedStorage>, suffix = replay_simple_memory, sim_only)]
     #[scenario_for(RandomRoutingCommitServiceFixture<SimpleMemoryFixture>, suffix = random_routing, sim_only)]
     pub async fn run_policy_register_gates_commit<F>(fixture: &F) -> Result<()>
     where

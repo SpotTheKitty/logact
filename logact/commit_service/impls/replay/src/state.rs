@@ -45,7 +45,7 @@ pub enum Step {
 }
 
 impl ReplayState {
-    /// Materialize `entry`, in V1 playback order: the policy-version constraint,
+    /// Materialize `entry`, in playback order: the policy-version constraint,
     /// the decider and voters, then any policy change. An intention with a
     /// correct speculative decision short-circuits after the constraint.
     /// Returns the outputs it calls for.
@@ -88,7 +88,7 @@ impl ReplayState {
         apply_policy_entry(&mut self.policy, payload, position, validate_config)?;
         if self.policy.decider != decider_before {
             // A newly installed decider starts from empty state, even with an
-            // unchanged policy, as V1 keys decider state by the installing entry.
+            // unchanged policy, since decider state is keyed by the installing entry.
             self.decider = DeciderMachine::new(load_decider_spec_from_state(&self.policy)?.config);
         }
         Ok(Step::Continue { decision, voters })
@@ -96,7 +96,7 @@ impl ReplayState {
 }
 
 impl ReplayState {
-    /// This state as V1's engine state, with the decider's state in
+    /// This state as an engine-state record, with the decider's state in
     /// `replay_decider_state`.
     pub(crate) fn to_engine_state(&self) -> PerBusEngineState {
         PerBusEngineState {
@@ -105,7 +105,8 @@ impl ReplayState {
         }
     }
 
-    /// The state an engine-state record holds, written by V1 or by this crate.
+    /// The state an engine-state record holds, including records the retired V1
+    /// engine wrote.
     pub(crate) fn from_engine_state(mut policy: PerBusEngineState) -> CheckpointResult<Self> {
         let stored = policy.replay_decider_state.take();
         let spec = load_decider_spec_from_state(&policy)

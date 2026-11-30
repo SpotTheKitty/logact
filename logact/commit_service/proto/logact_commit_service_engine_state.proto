@@ -12,7 +12,7 @@ package logact_commit_service_engine_state;
 import "agentbus_proto/agent_bus.proto";
 import "google/protobuf/any.proto";
 
-// The V1 engine's persisted per-bus state.
+// Persisted per-bus state: the replay commit service's checkpoint record.
 message PerBusEngineState {
   // Legacy voter policies installed for this bus, in installation order. This
   // field remains readable for existing stored state, but new engine handling
@@ -26,9 +26,7 @@ message PerBusEngineState {
   // Latest policy generation applied from a `PolicyBatch`, or unset if no
   // versioned policy has been applied.
   optional int64 applied_policy_version = 4;
-  // Decider state the replay commit service maintains. V1 neither reads nor
-  // updates it, so V1 must not take over a FIRST_BOOLEAN_WINS bus from the
-  // replay commit service.
+  // Decider state the replay commit service maintains.
   ReplayDeciderState replay_decider_state = 5;
 }
 
@@ -48,18 +46,7 @@ message VersionedDecider {
   int64 id = 2;
 }
 
-// Persisted per-bus runtime state for the V1 decider.
-message DeciderState {
-  // Formerly the policy.
-  reserved 1;
-  // Last result, retained for idempotent replay. The storage slot carries its
-  // position.
-  agent_bus.Payload last_payload = 2;
-  // Policy-specific state; unset for stateless policies.
-  google.protobuf.Any policy_state = 3;
-}
-
-// `FIRST_BOOLEAN_WINS` state, packed into `DeciderState.policy_state`.
+// `FIRST_BOOLEAN_WINS` decider state.
 message FirstBooleanWinsState {
   // The intention awaiting a decision, if any.
   optional int64 pending = 1;

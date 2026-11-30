@@ -21,8 +21,7 @@ use logact_commit_service_replay::store_support::LogPlayer;
 use logact_commit_service_replay::store_support::apply_error;
 use logact_commit_service_replay::store_support::entry_position;
 
-/// Validates a voter config from a logged `PolicyBatch`, as V1's policy playback
-/// does.
+/// Validates a voter config from a logged `PolicyBatch` during policy playback.
 pub type VoterConfigValidator = Rc<dyn Fn(Option<&VoterConfig>) -> anyhow::Result<VoterConfig>>;
 
 /// Checkpoints without storage: every load materializes the bus from position 0,

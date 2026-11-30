@@ -18,15 +18,14 @@
 //!   `ApplyError` kind + message on failure.
 //!
 //! It is a pure pass-through: the inner `Result` is returned unchanged, so the
-//! wrapper can transparently replace any applicator (e.g. a voter adapter or the
-//! decider). Logging and metrics backends are injected, mirroring
-//! `ObservableAgentBus`; in-memory implementations are available for tests.
+//! wrapper can transparently replace any applicator, such as a voter adapter.
+//! Logging and metrics backends are injected, mirroring `ObservableAgentBus`;
+//! in-memory implementations are available for tests.
 
 use std::rc::Rc;
 
 use agent_bus_proto_rust::agent_bus::BusEntry;
 use agent_bus_proto_rust::agent_bus::Payload;
-use agentbus_api::AgentBusError;
 use agentbus_api::Clock;
 use agentbus_api::Environment;
 use agentbus_api::LogRow;
@@ -36,8 +35,6 @@ use agentbus_api::parse_entry;
 
 use crate::Applicator;
 use crate::ApplyError;
-use crate::ConcurrencyError;
-use crate::StorageError;
 
 /// The observability backends shared by engine decorators for metrics,
 /// structured logging, and latency timing.
@@ -58,15 +55,15 @@ impl<L, E> Clone for Observability<L, E> {
 }
 
 /// Wraps an [`Applicator`] with metrics and structured-row logging.
-pub struct ObservableApplicator<L, E: Environment, Context = ()> {
-    inner: Rc<dyn Applicator<Context>>,
+pub struct ObservableApplicator<L, E: Environment> {
+    inner: Rc<dyn Applicator>,
     applicator_kind: &'static str,
     observability: Observability<L, E>,
 }
 
-impl<L, E: Environment, Context> ObservableApplicator<L, E, Context> {
+impl<L, E: Environment> ObservableApplicator<L, E> {
     pub fn new(
-        inner: Rc<dyn Applicator<Context>>,
+        inner: Rc<dyn Applicator>,
         applicator_kind: &'static str,
         observability: Observability<L, E>,
     ) -> Self {
@@ -81,46 +78,21 @@ impl<L, E: Environment, Context> ObservableApplicator<L, E, Context> {
 /// Stable code for each [`ApplyError`] kind, logged as `error_code`.
 fn error_code(err: &ApplyError) -> &'static str {
     match err {
-        ApplyError::StalePosition { .. } => "StalePosition",
         ApplyError::MissingHeader => "MissingHeader",
         ApplyError::InvalidEngineState { .. } => "InvalidEngineState",
         ApplyError::MalformedPolicy { .. } => "MalformedPolicy",
         ApplyError::DeprecatedOperation { .. } => "DeprecatedOperation",
-        ApplyError::Storage(error) => match error {
-            StorageError::InvalidPosition(_) => "StorageInvalidPosition",
-            StorageError::TransactionConflict(_) => "StorageTransactionConflict",
-            StorageError::Timeout(_) => "StorageTimeout",
-            StorageError::BackendUnavailable(_) => "StorageBackendUnavailable",
-            StorageError::InternalError(_) => "StorageInternalError",
-        },
-        ApplyError::Concurrency(error) => match error {
-            ConcurrencyError::Engine { .. } => "ConcurrencyEngine",
-            ConcurrencyError::Voter { .. } => "ConcurrencyVoter",
-            ConcurrencyError::Decider { .. } => "ConcurrencyDecider",
-        },
-        ApplyError::Bus(error) => match error {
-            AgentBusError::PositionNotFound(_) => "BusPositionNotFound",
-            AgentBusError::InvalidArgument(_) => "BusInvalidArgument",
-            AgentBusError::Timeout(_) => "BusTimeout",
-            AgentBusError::Unavailable(_) => "BusUnavailable",
-            AgentBusError::Internal(_) => "BusInternal",
-        },
         ApplyError::Backend(_) => "Backend",
     }
 }
 
 #[async_trait::async_trait(?Send)]
-impl<L, E, Context> Applicator<Context> for ObservableApplicator<L, E, Context>
+impl<L, E> Applicator for ObservableApplicator<L, E>
 where
     L: AgentbusLogger,
     E: Environment,
 {
-    async fn apply(
-        &self,
-        bus_id: &str,
-        entry: &BusEntry,
-        context: &mut Context,
-    ) -> Result<Option<Payload>, ApplyError> {
+    async fn apply(&self, bus_id: &str, entry: &BusEntry) -> Result<Option<Payload>, ApplyError> {
         let tags = [("applicator_kind", self.applicator_kind)];
         self.observability
             .metrics
@@ -135,7 +107,7 @@ where
             .observability
             .environment
             .with_clock(|c| c.monotonic_time());
-        let result = self.inner.apply(bus_id, entry, context).await;
+        let result = self.inner.apply(bus_id, entry).await;
         let elapsed = self
             .observability
             .environment
@@ -168,12 +140,6 @@ where
         if let Some(position) = log_position {
             row = row.add_i64_field("log_position", position);
         }
-        if let Err(ApplyError::MalformedPolicy { kind, .. }) = &result {
-            row = row.add_string_field("malformed_policy_kind", kind.as_ref());
-        }
-        if let Err(ApplyError::DeprecatedOperation { operation }) = &result {
-            row = row.add_string_field("deprecated_operation_kind", operation.as_ref());
-        }
         let row = match &result {
             Ok(_) => row.add_i64_field("success", 1),
             Err(err) => row
@@ -202,8 +168,6 @@ mod tests {
     use futures::executor::block_on;
 
     use super::*;
-    use crate::ConcurrencyError;
-    use crate::MalformedPolicyBatchKind;
 
     struct RecordingMetrics {
         inner: InMemoryMetrics,
@@ -290,7 +254,6 @@ mod tests {
             &self,
             _bus_id: &str,
             _entry: &BusEntry,
-            _context: &mut (),
         ) -> Result<Option<Payload>, ApplyError> {
             self.0
                 .borrow_mut()
@@ -347,7 +310,7 @@ mod tests {
         let payload = Payload { payload: None };
         let (wrapper, metrics, logger) = observe(FixedApplicator::new(Ok(Some(payload.clone()))));
 
-        let out = block_on(wrapper.apply("bus-1", &intention_entry(7), &mut ())).unwrap();
+        let out = block_on(wrapper.apply("bus-1", &intention_entry(7))).unwrap();
         assert_eq!(out, Some(payload), "the inner result must pass through");
 
         assert_eq!(metrics.counter("apply.applicator.num_calls"), 1);
@@ -405,21 +368,12 @@ mod tests {
     #[test]
     fn error_records_error_metric_and_error_fields() {
         let (wrapper, metrics, logger) =
-            observe(FixedApplicator::new(Err(ApplyError::StalePosition {
-                requested: 5,
-                last: 11,
-            })));
+            observe(FixedApplicator::new(Err(ApplyError::MissingHeader)));
 
-        let err = block_on(wrapper.apply("bus-1", &intention_entry(5), &mut ()))
+        let err = block_on(wrapper.apply("bus-1", &intention_entry(5)))
             .expect_err("the inner error must pass through");
         assert!(
-            matches!(
-                err,
-                ApplyError::StalePosition {
-                    requested: 5,
-                    last: 11
-                }
-            ),
+            matches!(err, ApplyError::MissingHeader),
             "the original error is preserved, got {err:?}"
         );
 
@@ -432,7 +386,7 @@ mod tests {
         assert_eq!(metrics.histogram("apply.applicator.latency_us").len(), 1);
         assert_eq!(
             metrics.tags_for("apply.applicator.num_errors"),
-            vec![fixed_applicator_error_tags("StalePosition")],
+            vec![fixed_applicator_error_tags("MissingHeader")],
             "error metric is tagged by applicator kind and error code"
         );
         let rows = logger.rows();
@@ -443,141 +397,15 @@ mod tests {
         assert_eq!(field(row, "response_context"), None);
         assert_eq!(
             row.error_code.as_deref(),
-            Some("StalePosition"),
+            Some("MissingHeader"),
             "ApplyError variant name"
         );
         assert!(
             row.error_message
                 .as_deref()
-                .is_some_and(|m| m.contains("stale apply for position 5")),
+                .is_some_and(|m| m.contains("bus entry has no header")),
             "error message carries the error string, got {:?}",
             row.error_message
         );
-    }
-
-    #[test]
-    fn malformed_policy_has_a_distinct_error_code() {
-        let (wrapper, metrics, logger) =
-            observe(FixedApplicator::new(Err(ApplyError::MalformedPolicy {
-                kind: MalformedPolicyBatchKind::PolicyBatch,
-                message: "invalid policy".to_string(),
-            })));
-
-        block_on(wrapper.apply("bus-1", &intention_entry(5), &mut ()))
-            .expect_err("the malformed entry must pass through");
-
-        let rows = logger.rows();
-        assert_eq!(rows.len(), 1, "one row per apply");
-        assert_eq!(
-            metrics.tags_for("apply.applicator.num_errors"),
-            vec![fixed_applicator_error_tags("MalformedPolicy")],
-            "malformed policy errors have stable metric tags"
-        );
-        assert_eq!(
-            field(&rows[0], "resource_id"),
-            Some("bus-1".to_string()),
-            "bus resource"
-        );
-        assert_eq!(
-            field(&rows[0], "log_position"),
-            Some("5".to_string()),
-            "log position"
-        );
-        assert_eq!(
-            field(&rows[0], "malformed_policy_kind"),
-            Some("PolicyBatch".to_string()),
-            "malformed payload category"
-        );
-        assert_eq!(
-            rows[0].error_code.as_deref(),
-            Some("MalformedPolicy"),
-            "malformed playback should be independently observable"
-        );
-        assert!(
-            rows[0]
-                .error_message
-                .as_deref()
-                .is_some_and(|message| message.contains("invalid policy")),
-            "diagnostic message should be preserved, got {:?}",
-            rows[0].error_message
-        );
-    }
-
-    #[test]
-    fn storage_errors_keep_specific_error_codes() {
-        for (error, expected) in [
-            (
-                StorageError::TransactionConflict(anyhow::anyhow!("conflict")),
-                "StorageTransactionConflict",
-            ),
-            (
-                StorageError::Timeout(anyhow::anyhow!("timeout")),
-                "StorageTimeout",
-            ),
-            (
-                StorageError::BackendUnavailable(anyhow::anyhow!("unavailable")),
-                "StorageBackendUnavailable",
-            ),
-            (
-                StorageError::InternalError(anyhow::anyhow!("internal")),
-                "StorageInternalError",
-            ),
-        ] {
-            assert_eq!(error_code(&ApplyError::Storage(error)), expected);
-        }
-        for (error, expected) in [
-            (
-                ConcurrencyError::Voter {
-                    bus_id: "bus".to_string(),
-                    position: 7,
-                    source: None,
-                },
-                "ConcurrencyVoter",
-            ),
-            (
-                ConcurrencyError::Decider {
-                    bus_id: "bus".to_string(),
-                    position: 7,
-                    source: Some(StorageError::TransactionConflict(anyhow::anyhow!(
-                        "conflict"
-                    ))),
-                },
-                "ConcurrencyDecider",
-            ),
-            (
-                ConcurrencyError::Engine {
-                    bus_id: "bus".to_string(),
-                    position: 7,
-                    source: None,
-                },
-                "ConcurrencyEngine",
-            ),
-        ] {
-            assert_eq!(error_code(&ApplyError::Concurrency(error)), expected);
-        }
-    }
-
-    #[test]
-    fn bus_errors_keep_specific_error_codes() {
-        for (error, expected) in [
-            (
-                AgentBusError::InvalidArgument(anyhow::anyhow!("invalid argument")),
-                "BusInvalidArgument",
-            ),
-            (
-                AgentBusError::Timeout(anyhow::anyhow!("timeout")),
-                "BusTimeout",
-            ),
-            (
-                AgentBusError::Unavailable(anyhow::anyhow!("unavailable")),
-                "BusUnavailable",
-            ),
-            (
-                AgentBusError::Internal(anyhow::anyhow!("internal")),
-                "BusInternal",
-            ),
-        ] {
-            assert_eq!(error_code(&ApplyError::Bus(error)), expected);
-        }
     }
 }

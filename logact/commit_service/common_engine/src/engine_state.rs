@@ -109,7 +109,6 @@ mod tests {
     mod legacy {
         use std::collections::HashMap;
 
-        use agent_bus_proto_rust::agent_bus::Payload;
         use agent_bus_proto_rust::agent_bus::VoterConfig;
         use prost_types::Any;
 
@@ -131,14 +130,6 @@ mod tests {
             pub policy: i32,
             #[prost(int64, tag = "2")]
             pub id: i64,
-        }
-
-        #[derive(Clone, PartialEq, prost::Message)]
-        pub struct DeciderState {
-            #[prost(message, optional, tag = "2")]
-            pub last_payload: Option<Payload>,
-            #[prost(message, optional, tag = "3")]
-            pub policy_state: Option<Any>,
         }
 
         #[derive(Clone, PartialEq, prost::Message)]
@@ -171,10 +162,7 @@ mod tests {
 
     #[test]
     fn generated_messages_keep_the_hand_written_encoding() {
-        use agent_bus_proto_rust::agent_bus::Commit;
-        use agent_bus_proto_rust::agent_bus::Payload;
         use agent_bus_proto_rust::agent_bus::VoterConfig;
-        use agent_bus_proto_rust::agent_bus::payload;
         use logact_commit_service_policy_proto_rust::logact_commit_service_engine_state as generated;
         use prost_types::Any;
 
@@ -183,12 +171,6 @@ mod tests {
             value: vec![1, 2, 3],
         };
         let voter = VoterConfig::default();
-        let payload = Payload {
-            payload: Some(payload::Payload::Commit(Commit {
-                intention_id: 7,
-                ..Default::default()
-            })),
-        };
         for (decider, version) in [(None, None), (Some((2, 9)), Some(4))] {
             assert_same_encoding(
                 &PerBusEngineState {
@@ -206,16 +188,6 @@ mod tests {
                 },
             );
         }
-        assert_same_encoding(
-            &generated::DeciderState {
-                last_payload: Some(payload.clone()),
-                policy_state: Some(any.clone()),
-            },
-            &legacy::DeciderState {
-                last_payload: Some(payload),
-                policy_state: Some(any),
-            },
-        );
         for pending in [None, Some(0), Some(5)] {
             assert_same_encoding(
                 &generated::FirstBooleanWinsState { pending },

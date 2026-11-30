@@ -18,30 +18,25 @@ use std::time::Duration;
 use agent_bus_proto_rust::agent_bus::DeciderPolicy;
 use agent_bus_proto_rust::agent_bus::VoterConfig;
 use agent_bus_proto_rust::agent_bus::voter_config;
-use agentbus_api::AgentBus;
 use agentbus_api::AgentbusLogger;
 use agentbus_api::Environment;
 use agentbus_api::InMemoryLogger;
 use agentbus_api::InMemoryMetrics;
 use logact_commit_service_api::CommitSvc;
 use logact_commit_service_common_engine::CachingStorageConfig;
+use logact_commit_service_common_engine::DelegatingVoterFactory;
 use logact_commit_service_common_engine::InMemoryStorage;
 use logact_commit_service_common_engine::Observability;
 use logact_commit_service_common_engine::PolicyProvider;
 use logact_commit_service_common_engine::PolicyState;
+use logact_commit_service_common_engine::StaticConfigPolicyProvider;
 use logact_commit_service_common_engine::Storage;
-use logact_commit_service_common_engine::VoterFactory;
 use logact_commit_service_common_engine::validate_voter_configs;
-use logact_commit_service_engine::BaseEngine;
-use logact_commit_service_engine::DeciderFactoryImpl;
 use logact_commit_service_policy_register::ObservablePolicyRegister;
 use logact_commit_service_policy_register::PolicyRegister;
 use logact_commit_service_policy_register::RegisterPolicyProvider;
 use logact_commit_service_policy_register::StoragePolicyRegister;
-use logact_commit_service_v1::CommitServiceV1;
-use logact_commit_service_v1::DelegatingVoterFactory;
-use logact_commit_service_v1::StaticConfigPolicyProvider;
-use logact_commit_service_v1::SynchronousRegisterProvider;
+use logact_commit_service_policy_register::SynchronousRegisterProvider;
 use rule_based_voter_proto_rust::rule_based_voter::RuleBasedVoterConfig;
 use rule_based_voter_proto_rust::rule_based_voter::VoterRule;
 use rule_based_voter_proto_rust::rule_based_voter::VoterRuleAction;
@@ -54,16 +49,12 @@ pub mod buggy_stale_position;
 pub mod channeled;
 pub mod channeled_svc;
 pub mod grpc;
-pub mod hybrid;
 pub mod inmem;
 pub mod lease;
 pub mod observable;
 pub mod production;
 pub mod random_routing;
 pub mod replay;
-pub mod v1;
-pub mod v1_latency;
-pub mod v1_with_counting_voter;
 
 pub use buffering::BufferingCommitServiceFixture;
 pub use buggy_stale_position::BuggyStalePositionCommitServiceFixture;
@@ -72,20 +63,15 @@ pub use channeled_svc::ChanneledSvcCommitServiceFixture;
 pub use conformance::ConformanceFixture;
 pub use conformance::SimulatorFixture;
 pub use grpc::GrpcCommitServiceFixture;
-pub use hybrid::HybridCommitServiceFixture;
 pub use inmem::InMemCommitServiceFixture;
 pub use lease::LeaseBasedTestPolicyProvider;
 pub use observable::ObservableCommitServiceFixture;
 pub use production::CommitServiceProductionShape;
-pub use random_routing::CommitServiceV1ProductionShape;
 pub use random_routing::RandomRoutingCommitServiceFixture;
 pub use random_routing::RandomRoutingFixture;
 pub use replay::ReplayCommitServiceFixture;
+pub use replay::SharedStorage;
 pub use replay::TestCheckpoints;
-pub use v1::CommitServiceV1Fixture;
-pub use v1::CommitServiceV1StorageConflictFixture;
-pub use v1_latency::CommitServiceV1LatencyFixture;
-pub use v1_with_counting_voter::CommitServiceV1CountingVoterFixture;
 
 /// The engine checkpoint cache production servers default to: each server's
 /// own cache over the shared engine storage.
@@ -94,37 +80,6 @@ pub const ENGINE_CACHE: CachingStorageConfig = CachingStorageConfig {
     max_entries: 1024,
     max_value_bytes: 1024 * 1024,
 };
-
-/// Build a `CommitServiceV1` over `bus` and `storage` with the engine's default
-/// decider and uncached engine storage, leaving only the voter factory and policy
-/// to vary.
-pub fn build_v1<B, VF, S, P, E>(
-    bus: B,
-    storage: Rc<S>,
-    make_voter_factory: impl FnOnce(Rc<S>) -> VF,
-    policy: P,
-    environment: Rc<E>,
-) -> CommitServiceV1<B, VF, S, P, DeciderFactoryImpl<S>, E>
-where
-    B: AgentBus + Clone + 'static,
-    VF: VoterFactory + 'static,
-    S: Storage + 'static,
-    P: TestPolicyProvider<E>,
-    E: Environment + 'static,
-{
-    let voter_factory = make_voter_factory(storage.clone());
-    let decider_factory = DeciderFactoryImpl::new(storage.clone());
-    CommitServiceV1::new(bus, |bus| {
-        BaseEngine::new(
-            bus,
-            storage,
-            voter_factory,
-            policy,
-            decider_factory,
-            environment,
-        )
-    })
-}
 
 /// The `CommitSvc`-specific view of a fixture: a `ConformanceFixture` whose `Impl`
 /// is a `CommitSvc`. Scenarios bind on this so they can call `CommitSvc` methods.
@@ -148,13 +103,6 @@ pub trait DeciderPolicyFixture: CommitServiceTestFixture {
             self.policy_controller().set_decider_policy(policy).await?;
             Ok(())
         }
-    }
-
-    /// Whether its servers can share a bus under `FIRST_BOOLEAN_WINS`. A fleet
-    /// mixing V1 with replay servers on V1's engine-state record can't: each
-    /// keeps the pending intention where the other doesn't read it.
-    fn supports_first_boolean_wins(&self) -> bool {
-        true
     }
 
     /// Whether its services run the policy's voters, rather than modelling

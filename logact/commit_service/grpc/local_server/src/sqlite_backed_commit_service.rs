@@ -22,21 +22,20 @@ use agentbus_factory::ChanneledAgentBusFactory as _;
 use agentbus_factory::CoreAgentBusFactory;
 use anyhow::Context as _;
 use anyhow::Result;
+use logact_commit_service_common_engine::DelegatingVoterFactory;
+use logact_commit_service_common_engine::LlmVoterFactory;
 use logact_commit_service_common_engine::Observability;
 use logact_commit_service_common_engine::PolicyState;
+use logact_commit_service_common_engine::RuleBasedVoterFactory;
 use logact_commit_service_common_engine::validate_voter_configs;
 use logact_commit_service_core::ChanneledCommitService;
-use logact_commit_service_engine::BaseEngine;
-use logact_commit_service_engine::DeciderFactoryImpl;
 use logact_commit_service_policy_register::StoragePolicyRegister;
 use logact_commit_service_policy_register::SynchronousRegisterProvider;
 use logact_commit_service_policy_register::bootstrap_policy_register_if_absent;
 use logact_commit_service_policy_register::default_policy_register_bootstrap_retry_config;
+use logact_commit_service_replay::ReplayCommitService;
+use logact_commit_service_replay::StorageCheckpoints;
 use logact_commit_service_sqlite_storage::SqliteStorage;
-use logact_commit_service_v1::CommitServiceV1;
-use logact_commit_service_v1::DelegatingVoterFactory;
-use logact_commit_service_v1::LlmVoterFactory;
-use logact_commit_service_v1::RuleBasedVoterFactory;
 use logact_private_fs::ensure_private_parent_directory;
 
 pub(crate) const POLICY_REGISTER_KEY: &str = "policy";
@@ -108,23 +107,18 @@ fn build_sqlite_backed_commit_service(
                 RuleBasedVoterFactory,
                 observability,
             );
-            let decider_factory = DeciderFactoryImpl::new(storage.clone());
             let policy_validator = voter_factory.clone();
             let policy_provider = SynchronousRegisterProvider::new(
                 StoragePolicyRegister::new(storage.clone(), POLICY_REGISTER_KEY),
                 move |policy| validate_voter_configs(&policy_validator, policy),
             );
 
-            CommitServiceV1::new(bus, move |engine_bus| {
-                BaseEngine::new(
-                    engine_bus,
-                    storage,
-                    voter_factory,
-                    policy_provider,
-                    decider_factory,
-                    environment,
-                )
-            })
+            ReplayCommitService::new(
+                bus,
+                voter_factory,
+                policy_provider,
+                StorageCheckpoints::new(storage),
+            )
         },
     ))
 }

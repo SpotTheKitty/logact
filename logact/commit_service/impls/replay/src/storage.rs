@@ -20,12 +20,11 @@ use crate::CheckpointResult;
 use crate::CheckpointStore;
 use crate::ReplayState;
 
-/// Checkpoints in a V1 `Storage` engine, one record per bus, stored as V1's
-/// engine state under V1's key, with the decider's state in
-/// `replay_decider_state`. Under `ON_BY_DEFAULT` and `OFF_BY_DEFAULT` that field
-/// is unset, so a record is exactly what V1 writes. V1 records load
-/// as checkpoints, and V1 reads these records, so switching between V1 and this
-/// store needs no migration in either direction.
+/// Checkpoints in a `Storage` engine, one record per bus, stored as the engine
+/// state under its key, with the decider's state in `replay_decider_state`.
+/// Under `ON_BY_DEFAULT` and `OFF_BY_DEFAULT` that field is unset, so a record is
+/// exactly what the retired V1 engine wrote, and records V1 left behind load as
+/// checkpoints.
 ///
 /// Servers that share the storage resume from the furthest any of them has
 /// saved; a server with its own storage resumes from its own last save.
@@ -47,12 +46,13 @@ impl<S> Clone for StorageCheckpoints<S> {
     }
 }
 
-/// Encode `state` as a V1 engine-state record.
+/// Encode `state` as an engine-state record.
 pub(crate) fn encode_engine_record(state: &ReplayState) -> Vec<u8> {
     state.to_engine_state().encode_to_vec()
 }
 
-/// Decode a V1 engine-state record, written by V1 or by this store.
+/// Decode an engine-state record, written by this store or by the retired V1
+/// engine.
 pub(crate) fn decode_engine_record(bytes: &[u8]) -> CheckpointResult<ReplayState> {
     let state = PerBusEngineState::decode(bytes)
         .context("decoding an engine-state record")

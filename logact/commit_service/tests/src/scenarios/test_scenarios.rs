@@ -17,7 +17,6 @@
 
 #[conformance_macros::scenarios(commit_service_test_scenarios_list)]
 mod defs {
-    use std::collections::HashSet;
 
     use agent_bus_proto_rust::agent_bus::AgentInput;
     use agent_bus_proto_rust::agent_bus::AppendRequest;
@@ -35,8 +34,6 @@ mod defs {
     use agentbus_api::environment::Environment;
     use agentbus_tests::common::helpers::read_linearizable_snapshot;
     use anyhow::Result;
-    use futures::StreamExt as _;
-    use futures::TryStreamExt as _;
     use futures::future::try_join;
     use logact_commit_service_api::CommitError;
     use logact_commit_service_api::CommitIntentionCommand;
@@ -76,7 +73,6 @@ mod defs {
                     control::Control::BaseEngineControl(control) => {
                         match control.control.as_ref()? {
                             base_engine_control::Control::PolicyBatch(batch) => Some(batch),
-                            _ => None,
                         }
                     }
                 },
@@ -416,77 +412,6 @@ mod defs {
         F::Impl: Clone,
     {
         commit_two_intentions_concurrently(fixture).await?;
-        Ok(())
-    }
-
-    #[scenario_for(
-        CommitServiceV1CountingVoterFixture<SimpleMemoryFixture>,
-        suffix = v1_counting_voter_simple_memory,
-        sim_only
-    )]
-    pub async fn run_test_concurrent_counting_voter_intentions<F>(fixture: &F) -> Result<()>
-    where
-        F: CommitServiceTestFixture,
-        F::Impl: Clone,
-    {
-        let (first, second) = commit_two_intentions_concurrently(fixture).await?;
-        // This scenario is instantiated only with the modulus-2 counting-voter
-        // fixture. Consecutive persisted counts produce opposite verdicts; matching
-        // responses would indicate that both evaluations used the same stale count.
-        anyhow::ensure!(
-            first.approved != second.approved,
-            "the modulus-2 voter must approve one concurrent intention and reject the other"
-        );
-        Ok(())
-    }
-
-    #[scenario_for(
-        CommitServiceV1StorageConflictFixture<SimpleMemoryFixture>,
-        suffix = v1_storage_conflict_simple_memory,
-        sim_only
-    )]
-    pub async fn run_test_concurrent_intentions_survive_storage_conflicts<F>(
-        fixture: &F,
-    ) -> Result<()>
-    where
-        F: CommitServiceTestFixture,
-        F::Impl: Clone,
-    {
-        const NUM_INTENTIONS: usize = 10;
-
-        let service = fixture.create_impl();
-        let agent_id = fresh_agent_id(fixture);
-        service
-            .commit_intention(intention(agent_id.clone(), "warmup"))
-            .await?;
-
-        let responses: Vec<CommitIntentionOutcome> = futures::stream::iter(0..NUM_INTENTIONS)
-            .map(|index| {
-                let service = service.clone();
-                let agent_id = agent_id.clone();
-                async move {
-                    service
-                        .commit_intention(intention(
-                            agent_id,
-                            format!("concurrent intention {index}"),
-                        ))
-                        .await
-                }
-            })
-            .buffer_unordered(NUM_INTENTIONS)
-            .try_collect()
-            .await?;
-
-        assert_eq!(responses.len(), NUM_INTENTIONS);
-        let positions: HashSet<_> = responses
-            .iter()
-            .map(|response| response.log_position)
-            .collect();
-        assert_eq!(
-            positions.len(),
-            NUM_INTENTIONS,
-            "concurrent intentions must occupy distinct log positions"
-        );
         Ok(())
     }
 }

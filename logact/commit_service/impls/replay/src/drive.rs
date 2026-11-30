@@ -149,10 +149,8 @@ impl<'a, T: AgentBus, F: VoterFactory> Drive<'a, T, F> {
                         .create_voter(&StateMachineSpec::new(voter_id.clone(), config))
                         .with_context(|| format!("building voter '{voter_id}'"))
                         .map_err(CommitError::Internal)?;
-                    if let Some(vote) = voter
-                        .apply(self.bus_id, entry, &mut ())
-                        .await
-                        .map_err(apply_error)?
+                    if let Some(vote) =
+                        voter.apply(self.bus_id, entry).await.map_err(apply_error)?
                     {
                         self.append(vote).await?;
                     }
@@ -190,8 +188,5 @@ impl<'a, T: AgentBus, F: VoterFactory> Drive<'a, T, F> {
 }
 
 pub fn apply_error(error: ApplyError) -> CommitError {
-    match error {
-        ApplyError::Bus(error) => CommitError::from_bus_error(error),
-        error => CommitError::Internal(anyhow::Error::new(error)),
-    }
+    CommitError::Internal(anyhow::Error::new(error))
 }

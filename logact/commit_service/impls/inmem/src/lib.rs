@@ -7,8 +7,8 @@
 
 //! A standalone, in-memory `CommitSvc` implementation.
 //!
-//! Unlike `CommitServiceV1`, this has no engine: it wraps an in-memory AgentBus
-//! and decides inline. Like the engine-backed service, it consults a
+//! Unlike `ReplayCommitService`, it keeps no checkpoints: it wraps an in-memory
+//! AgentBus and decides inline. Like the replay service, it consults a
 //! [`PolicyProvider`] on the commit path and adopts a returned
 //! [`logact_commit_service_api::Policy`] when its version is newer. It runs
 //! no voters, so it models only the decider-policy slice of the decision.

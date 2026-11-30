@@ -15,7 +15,8 @@ use logact_commit_service_policy_proto_rust::logact_commit_service_engine_state:
 use logact_commit_service_policy_proto_rust::logact_commit_service_engine_state::ReplayDeciderState;
 use logact_commit_service_policy_proto_rust::logact_commit_service_engine_state::replay_decider_state;
 
-/// One decider policy with its in-memory state, using V1's transitions.
+/// One decider policy with its in-memory state, using the engine's decider
+/// transitions.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum DeciderMachine {
     #[default]

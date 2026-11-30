@@ -196,22 +196,6 @@ mod defs {
 
     #[scenario_for(
         counter_suite::fixtures::CommitServiceCounterFixture<
-            logact_commit_service_tests::fixtures::CommitServiceV1Fixture<agentbus_tests::fixtures::simtest::SimpleMemoryFixture>
-        >,
-        suffix = v1_simple_memory,
-        sim_only
-    )]
-    #[scenario_for(
-        counter_suite::fixtures::CommitServiceCounterFixture<
-            logact_commit_service_tests::fixtures::CommitServiceV1Fixture<
-                agentbus_tests::fixtures::simtest::FaultInjectingFixture<agentbus_tests::fixtures::simtest::SimpleMemoryFixture>
-            >
-        >,
-        suffix = v1_fault,
-        sim_only
-    )]
-    #[scenario_for(
-        counter_suite::fixtures::CommitServiceCounterFixture<
             logact_commit_service_tests::fixtures::ReplayCommitServiceFixture<
                 agentbus_tests::fixtures::simtest::SimpleMemoryFixture,
                 logact_commit_service_tests::fixtures::replay::SharedStorage,
@@ -241,9 +225,12 @@ mod defs {
 
     #[scenario_for(
         counter_suite::fixtures::CommitServiceCounterFixture<
-            logact_commit_service_tests::fixtures::CommitServiceV1Fixture<agentbus_tests::SpaceInMemory>
+            logact_commit_service_tests::fixtures::ReplayCommitServiceFixture<
+                agentbus_tests::SpaceInMemory,
+                logact_commit_service_tests::fixtures::SharedStorage,
+            >
         >,
-        suffix = v1_space_in_memory,
+        suffix = replay_space_in_memory,
         sim_only,
         ttl_ms = 2592000000
     )]

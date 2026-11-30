@@ -10,11 +10,10 @@
 //!
 //! The fixture builds `NUM_SERVICES` replicas once, each one `create_impl` of a
 //! commit-service fixture. Every `create_impl` is a router over those same
-//! replicas, routing each request by its bus ID. For V1 replicas, which share
-//! the log (one total order), the storage (one cursor / decider state, advanced
-//! under CAS), and the policy register, they behave as one logical service with
-//! several front-ends, shared by every client, so routing requests across them
-//! stays linearizable.
+//! replicas, routing each request by its bus ID. Replicas that share the log
+//! (one total order) and the policy register decide every intention the same
+//! way, so they behave as one logical service with several front-ends, shared
+//! by every client, and routing requests across them stays linearizable.
 
 use std::hash::DefaultHasher;
 use std::hash::Hash;
@@ -43,16 +42,14 @@ use logact_commit_service_api::CommitResult;
 use logact_commit_service_api::CommitSvc;
 use logact_commit_service_api::CreateBusCommand;
 use logact_commit_service_common_engine::InMemoryStorage;
-use logact_commit_service_common_engine_tests::fixtures::InMemoryStorageFixture;
-use logact_commit_service_common_engine_tests::fixtures::ScopedStorageFixture;
-use logact_commit_service_v1::SynchronousRegisterProvider;
+use logact_commit_service_policy_register::SynchronousRegisterProvider;
 use rand::RngExt as _;
 
 use crate::fixtures::CheckpointFixture;
-use crate::fixtures::CommitServiceV1Fixture;
 use crate::fixtures::ConformanceFixture;
 use crate::fixtures::DeciderPolicyFixture;
-use crate::fixtures::ObservableTestPolicyProvider;
+use crate::fixtures::ReplayCommitServiceFixture;
+use crate::fixtures::SharedStorage;
 use crate::fixtures::SimulatorFixture;
 use crate::simulator::Simulator;
 
@@ -212,26 +209,13 @@ pub struct RandomRoutingFixture<CF: ConformanceFixture> {
     router: RandomRoutingCommitService<CF::Impl, Simulator>,
 }
 
-/// A router over V1 replicas with the bus from the injected
-/// `AgentBusTestFixture`, one storage shared by every replica from the storage
-/// fixture `SF`, and one shared policy provider. Generic over the provider `P`;
-/// the variant list pins it to the default `SynchronousRegisterProvider`, while
+/// A router over replay replicas with the bus from the injected
+/// `AgentBusTestFixture`, one checkpoint storage shared by every replica, and
+/// one shared policy provider. Generic over the provider `P`; the variant list
+/// pins it to the default `SynchronousRegisterProvider`, while
 /// `#[scenario_for]` tests can pin a different provider.
-pub type RandomRoutingCommitServiceFixture<
-    BF,
-    P = SynchronousRegisterProvider<InMemoryStorage>,
-    SF = InMemoryStorageFixture,
-> = RandomRoutingFixture<CommitServiceV1Fixture<BF, P, SF>>;
-
-/// The commit service as production deploys it, with in-memory stand-ins for
-/// ZippyDB: requests routed across replicas, each with its own
-/// [`agentbus_tests::BusProductionShape`] stack over the one shared space, and
-/// shared scoped engine storage.
-pub type CommitServiceV1ProductionShape = RandomRoutingCommitServiceFixture<
-    agentbus_tests::BusProductionShape,
-    ObservableTestPolicyProvider,
-    ScopedStorageFixture,
->;
+pub type RandomRoutingCommitServiceFixture<BF, P = SynchronousRegisterProvider<InMemoryStorage>> =
+    RandomRoutingFixture<ReplayCommitServiceFixture<BF, SharedStorage, P>>;
 
 impl<CF> ConformanceFixture for RandomRoutingFixture<CF>
 where
@@ -296,10 +280,6 @@ where
 
     fn policy_controller(&self) -> Self::Controller {
         self.inner.policy_controller()
-    }
-
-    fn supports_first_boolean_wins(&self) -> bool {
-        self.inner.supports_first_boolean_wins()
     }
 
     fn runs_voters(&self) -> bool {

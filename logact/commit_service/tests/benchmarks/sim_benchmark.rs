@@ -28,8 +28,6 @@ use conformance::TestConfig;
 use conformance::run_sim_scenario;
 use conformance::try_new_fixture;
 use logact_commit_service_tests::fixtures::ChanneledCommitServiceFixture;
-use logact_commit_service_tests::fixtures::CommitServiceV1Fixture;
-use logact_commit_service_tests::fixtures::CommitServiceV1LatencyFixture;
 use logact_commit_service_tests::fixtures::InMemCommitServiceFixture;
 use logact_commit_service_tests::fixtures::ObservableCommitServiceFixture;
 use logact_commit_service_tests::fixtures::RandomRoutingCommitServiceFixture;
@@ -68,9 +66,6 @@ struct Args {
     max_iterations: Option<usize>,
     #[arg(long)]
     ttl_ms: Option<u64>,
-    /// Run the replay commit service instead of V1.
-    #[arg(long)]
-    replay: bool,
     /// Save replay checkpoints in the background.
     #[arg(long)]
     background_checkpoints: bool,
@@ -126,7 +121,6 @@ where
     S: AsyncFnOnce(&F) -> Result<()> + 'static,
 {
     let flags = FeatureFlags {
-        enable_replay_commit_service: args.replay,
         enable_background_replay_checkpoints: args.background_checkpoints,
         enable_speculative_decisions: args.speculative,
         enable_commit_buffering: !args.no_buffering,

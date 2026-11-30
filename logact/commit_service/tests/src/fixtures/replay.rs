@@ -19,27 +19,25 @@ use agentbus_tests::fixtures::TailWindowFixture;
 use anyhow::Context as _;
 use anyhow::Result;
 use conformance::TestConfig;
+use logact_commit_service_common_engine::DelegatingVoterFactory;
 use logact_commit_service_common_engine::InMemoryStorage;
 use logact_commit_service_common_engine::VoterFactory as _;
-use logact_commit_service_policy_register::StoragePolicyRegister;
+use logact_commit_service_policy_register::SynchronousRegisterProvider;
 use logact_commit_service_replay::BackgroundCheckpoints;
 use logact_commit_service_replay::CheckpointStore;
 use logact_commit_service_replay::ReplayCommitService;
 use logact_commit_service_replay::StorageCheckpoints;
-use logact_commit_service_v1::DelegatingVoterFactory;
-use logact_commit_service_v1::SynchronousRegisterProvider;
 
 use crate::fixtures::CheckpointFixture;
 use crate::fixtures::ConformanceFixture;
 use crate::fixtures::DeciderPolicyFixture;
+use crate::fixtures::SettableDeciderPolicy;
 use crate::fixtures::SimulatorFixture;
 use crate::fixtures::TestPolicyProvider;
 use crate::simulator::Simulator;
 pub use crate::stores::LocalCheckpoints;
 use crate::stores::NoStoreCheckpoints;
 
-type PolicyProvider = SynchronousRegisterProvider<InMemoryStorage>;
-type PolicyController = StoragePolicyRegister<InMemoryStorage>;
 type VoterFactory = DelegatingVoterFactory<NoopLogger, RealEnvironment>;
 
 /// The checkpoint storage a fixture's servers use, over bus `B`.
@@ -152,22 +150,28 @@ impl<B> TestCheckpoints<B> for BackgroundSharedStorage {
     }
 }
 
-/// Every server shares the bus and the policy register, plus whatever `C`
-/// shares.
-pub struct ReplayCommitServiceFixture<BF, C> {
+/// Every server shares the bus and the policy provider `P`, plus whatever `C`
+/// shares. The variant list mostly uses the default register-backed provider;
+/// variants and `#[scenario_for]` tests can pin a different one.
+pub struct ReplayCommitServiceFixture<
+    BF: AgentBusTestFixture,
+    C,
+    P: TestPolicyProvider<BF::Env> = SynchronousRegisterProvider<InMemoryStorage>,
+> {
     bus_fixture: BF,
-    policy: PolicyProvider,
-    policy_controller: PolicyController,
+    policy: P,
+    policy_controller: P::Controller,
     checkpoints: C,
 }
 
-impl<BF, C> ConformanceFixture for ReplayCommitServiceFixture<BF, C>
+impl<BF, C, P> ConformanceFixture for ReplayCommitServiceFixture<BF, C, P>
 where
     BF: AgentBusTestFixture,
     C: TestCheckpoints<BF::Impl>,
+    P: TestPolicyProvider<BF::Env>,
 {
     type Env = BF::Env;
-    type Impl = ReplayCommitService<BF::Impl, VoterFactory, PolicyProvider, C::Store>;
+    type Impl = ReplayCommitService<BF::Impl, VoterFactory, P, C::Store>;
 
     fn get_env(&self) -> Rc<Self::Env> {
         self.bus_fixture.get_env()
@@ -182,10 +186,11 @@ where
     }
 }
 
-impl<BF, C> SimulatorFixture for ReplayCommitServiceFixture<BF, C>
+impl<BF, C, P> SimulatorFixture for ReplayCommitServiceFixture<BF, C, P>
 where
     BF: AgentBusTestFixture<Env = Simulator> + BusSimulatorFixture,
     C: TestCheckpoints<BF::Impl>,
+    P: TestPolicyProvider,
 {
     fn new(simulator: Simulator) -> Self {
         Self::try_new_with_config(simulator, &TestConfig::default())
@@ -194,8 +199,7 @@ where
 
     fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
         let bus_fixture = BF::try_new_with_config(simulator, config)?;
-        let (policy, policy_controller) =
-            <PolicyProvider as TestPolicyProvider>::for_test(bus_fixture.get_env());
+        let (policy, policy_controller) = P::for_test(bus_fixture.get_env());
         let checkpoints = C::new(bus_fixture.get_env());
         Ok(Self {
             bus_fixture,
@@ -206,10 +210,11 @@ where
     }
 }
 
-impl<BF, C> CheckpointFixture for ReplayCommitServiceFixture<BF, C>
+impl<BF, C, P> CheckpointFixture for ReplayCommitServiceFixture<BF, C, P>
 where
     BF: TailWindowFixture,
     C: TestCheckpoints<BF::Impl>,
+    P: TestPolicyProvider<BF::Env>,
 {
     async fn checkpoint_position(&self, service: &Self::Impl, bus_id: &str) -> Result<i64> {
         let checkpoint = service.checkpoints().load(bus_id).await?;
@@ -225,12 +230,14 @@ where
     }
 }
 
-impl<BF, C> DeciderPolicyFixture for ReplayCommitServiceFixture<BF, C>
+impl<BF, C, P> DeciderPolicyFixture for ReplayCommitServiceFixture<BF, C, P>
 where
     BF: AgentBusTestFixture,
     C: TestCheckpoints<BF::Impl>,
+    P: TestPolicyProvider<BF::Env>,
+    P::Controller: SettableDeciderPolicy,
 {
-    type Controller = PolicyController;
+    type Controller = P::Controller;
 
     fn policy_controller(&self) -> Self::Controller {
         self.policy_controller.clone()

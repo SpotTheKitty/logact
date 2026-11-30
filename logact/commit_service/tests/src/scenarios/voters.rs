@@ -56,11 +56,6 @@ mod defs {
             .collect()
     }
 
-    /// Whether `fixture` runs voters whose votes decide.
-    fn runs_deciding_voters<F: DeciderPolicyFixture>(fixture: &F) -> bool {
-        fixture.supports_first_boolean_wins() && fixture.runs_voters()
-    }
-
     /// `FIRST_BOOLEAN_WINS` with `voters`, on a fresh bus.
     async fn set_up<F: DeciderPolicyFixture>(
         fixture: &F,
@@ -184,7 +179,7 @@ mod defs {
     pub async fn run_test_voters_follow_policy_changes<F: DeciderPolicyFixture>(
         fixture: &F,
     ) -> Result<()> {
-        if !runs_deciding_voters(fixture) {
+        if !fixture.runs_voters() {
             return Ok(());
         }
         let bus_id = set_up(
@@ -255,7 +250,7 @@ mod defs {
     pub async fn run_test_voters_survive_restart<F: DeciderPolicyFixture>(
         fixture: &F,
     ) -> Result<()> {
-        if !runs_deciding_voters(fixture) {
+        if !fixture.runs_voters() {
             return Ok(());
         }
         let (entries, denied, _) = restart(fixture).await?;
@@ -273,7 +268,7 @@ mod defs {
     where
         F: DeciderPolicyFixture + CheckpointFixture,
     {
-        if !runs_deciding_voters(fixture) || !fixture.is_checkpoint_durable() {
+        if !fixture.runs_voters() || !fixture.is_checkpoint_durable() {
             return Ok(());
         }
         let (entries, _, batches) = restart(fixture).await?;
@@ -290,7 +285,7 @@ mod defs {
     pub async fn run_test_logged_vote_outranks_configured_voter<F: DeciderPolicyFixture>(
         fixture: &F,
     ) -> Result<()> {
-        if !runs_deciding_voters(fixture) {
+        if !fixture.runs_voters() {
             return Ok(());
         }
         let bus_id = set_up(
@@ -328,7 +323,7 @@ mod defs {
     pub async fn run_test_constraint_failure_skips_voters<F: DeciderPolicyFixture>(
         fixture: &F,
     ) -> Result<()> {
-        if !runs_deciding_voters(fixture) {
+        if !fixture.runs_voters() {
             return Ok(());
         }
         let bus_id = set_up(
@@ -375,7 +370,7 @@ mod defs {
     pub async fn run_test_reconfiguring_installed_voter_is_rejected<F: DeciderPolicyFixture>(
         fixture: &F,
     ) -> Result<()> {
-        if !runs_deciding_voters(fixture) {
+        if !fixture.runs_voters() {
             return Ok(());
         }
         let bus_id = set_up(

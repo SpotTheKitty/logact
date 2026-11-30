@@ -7,8 +7,8 @@
 
 //! The commit service as production servers build it, with in-memory stand-ins
 //! for ZippyDB. Like the server, each replica reads the environment's feature
-//! flags to pick V1 or replay, buffering, background checkpoints and speculative
-//! decisions, and runs behind `ChanneledCommitService`.
+//! flags to pick buffering, background checkpoints and speculative decisions,
+//! and runs behind `ChanneledCommitService`.
 
 use std::rc::Rc;
 
@@ -22,16 +22,15 @@ use anyhow::Result;
 use conformance::TestConfig;
 use logact_commit_service_api::CommitSvc;
 use logact_commit_service_common_engine::CachingStorage;
+use logact_commit_service_common_engine::DelegatingVoterFactory;
 use logact_commit_service_common_engine_tests::fixtures::EnvStorageFixture;
 use logact_commit_service_common_engine_tests::fixtures::ScopedStorageFixture;
 use logact_commit_service_core::BufferingCommitService;
 use logact_commit_service_core::ChanneledCommitService;
-use logact_commit_service_engine::load_engine_state;
 use logact_commit_service_replay::BackgroundCheckpoints;
 use logact_commit_service_replay::CheckpointStore as _;
 use logact_commit_service_replay::ReplayCommitService;
 use logact_commit_service_replay::StorageCheckpoints;
-use logact_commit_service_v1::DelegatingVoterFactory;
 
 use crate::fixtures::CheckpointFixture;
 use crate::fixtures::ConformanceFixture;
@@ -41,7 +40,6 @@ use crate::fixtures::ObservableTestPolicyProvider;
 use crate::fixtures::RandomRoutingFixture;
 use crate::fixtures::SimulatorFixture;
 use crate::fixtures::TestPolicyProvider;
-use crate::fixtures::build_v1;
 use crate::simulator::Simulator;
 
 type Bus = <BusProductionShape as ConformanceFixture>::Impl;
@@ -96,7 +94,6 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
     fn create_impl(&self) -> Self::Impl {
         let env = self.get_env();
         let FeatureFlags {
-            enable_replay_commit_service,
             enable_background_replay_checkpoints,
             enable_speculative_decisions: speculative,
             enable_commit_buffering: buffering,
@@ -115,18 +112,6 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
         let bus = self.bus_fixture.create_impl();
         let storage = self.storage.clone();
         let policy = self.policy.clone();
-        if !enable_replay_commit_service {
-            let service_env = env.clone();
-            return channeled(env, bus, buffering, move |bus| {
-                build_v1(
-                    bus,
-                    storage,
-                    |_| VoterFactory::default(),
-                    policy,
-                    service_env,
-                )
-            });
-        }
         let checkpoints = StorageCheckpoints::new(Rc::new(CachingStorage::new(
             storage,
             env.clone(),
@@ -171,15 +156,8 @@ impl SimulatorFixture for FeatureFlagProductionFixture {
 }
 
 impl CheckpointFixture for FeatureFlagProductionFixture {
-    /// The checkpoint in the shared engine storage: V1's engine-state cursor,
-    /// or the replay service's checkpoint record.
+    /// The replay service's checkpoint record in the shared engine storage.
     async fn checkpoint_position(&self, _service: &Self::Impl, bus_id: &str) -> Result<i64> {
-        if !self.get_env().feature_flags().enable_replay_commit_service {
-            return load_engine_state(&*self.storage, bus_id)
-                .await?
-                .1
-                .context("no engine state");
-        }
         let checkpoint = StorageCheckpoints::new(self.storage.clone())
             .load(bus_id)
             .await?;

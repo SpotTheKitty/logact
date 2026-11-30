@@ -10,9 +10,6 @@
 /// Feature flags for AgentBus and commit-service components.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FeatureFlags {
-    /// Select replay instead of V1 in test fixtures. The production server
-    /// always runs replay.
-    pub enable_replay_commit_service: bool,
     /// Save the shared replay service's checkpoints in the background with
     /// `put_if_newer`, so a commit doesn't wait for its checkpoint save.
     pub enable_background_replay_checkpoints: bool,
@@ -49,7 +46,6 @@ pub struct FeatureFlags {
 impl Default for FeatureFlags {
     fn default() -> Self {
         Self {
-            enable_replay_commit_service: false,
             enable_background_replay_checkpoints: false,
             enable_speculative_decisions: false,
             enable_commit_buffering: true,

@@ -38,7 +38,7 @@ mod defs {
 
     /// A static provider configured `OFF_BY_DEFAULT` with no voters denies every
     /// intention — the construction-time policy is observable in the verdict.
-    #[scenario_for(CommitServiceV1Fixture<SimpleMemoryFixture, StaticConfigPolicyProvider>, suffix = static_v1_simple_memory, sim_only)]
+    #[scenario_for(ReplayCommitServiceFixture<SimpleMemoryFixture, SharedStorage, StaticConfigPolicyProvider>, suffix = static_replay_simple_memory, sim_only)]
     #[scenario_for(RandomRoutingCommitServiceFixture<SimpleMemoryFixture, StaticConfigPolicyProvider>, suffix = static_router_simple_memory, sim_only)]
     pub async fn run_static_configured_policy_denies<F>(fixture: &F) -> Result<()>
     where
