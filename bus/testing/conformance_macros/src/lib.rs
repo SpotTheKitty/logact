@@ -524,9 +524,86 @@ pub fn scenarios(attr: TokenStream, item: TokenStream) -> TokenStream {
     expanded.into()
 }
 
+/// Keeps a generated test only in its fixture's compile-time shard.
+///
+/// `sim_shard!(<fixture suffix>, <test fn>)`. With
+/// `AGENTBUS_SIMULATOR_SHARD=<index>/<count>` in the compiler's environment, each
+/// fixture's tests go to one shard, chosen by a stable hash of the fixture
+/// suffix; without it every test is kept. Sharding by fixture keeps each
+/// fixture's monomorphized implementation stack in one shard crate, so the
+/// shards' code generation runs in parallel without repeating it.
+#[proc_macro]
+pub fn sim_shard(input: TokenStream) -> TokenStream {
+    let ShardInput { key, func } = parse_macro_input!(input as ShardInput);
+    let shard = std::env::var("AGENTBUS_SIMULATOR_SHARD").ok();
+    match shard_keeps(&key.to_string(), shard.as_deref()) {
+        Ok(true) => quote! { #func }.into(),
+        Ok(false) => TokenStream::new(),
+        Err(message) => syn::Error::new_spanned(&key, message)
+            .to_compile_error()
+            .into(),
+    }
+}
+
+struct ShardInput {
+    key: Ident,
+    func: syn::ItemFn,
+}
+
+impl Parse for ShardInput {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let key = input.parse()?;
+        input.parse::<Token![,]>()?;
+        let func = input.parse()?;
+        Ok(Self { key, func })
+    }
+}
+
+fn shard_keeps(key: &str, shard: Option<&str>) -> Result<bool, String> {
+    let Some(value) = shard else {
+        return Ok(true);
+    };
+    let invalid =
+        || format!("invalid AGENTBUS_SIMULATOR_SHARD '{value}': expected <index>/<count>");
+    let (index, count) = value.split_once('/').ok_or_else(invalid)?;
+    let index: u64 = index.parse().map_err(|_| invalid())?;
+    let count: u64 = count.parse().map_err(|_| invalid())?;
+    if index >= count {
+        return Err(invalid());
+    }
+    let hash = key.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    });
+    Ok(hash % count == index)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shards_keep_each_fixture_exactly_once() {
+        for key in [
+            "simple_memory",
+            "bus_write_once_channeled",
+            "v1_production_shape",
+        ] {
+            assert!(
+                shard_keeps(key, None).unwrap(),
+                "an unsharded crate keeps {key}"
+            );
+            let kept = (0..7)
+                .filter(|index| shard_keeps(key, Some(&format!("{index}/7"))).unwrap())
+                .count();
+            assert_eq!(kept, 1, "{key} should land in exactly one of seven shards");
+        }
+        for shard in ["1", "a/2", "1/a", "2/2", "0/0"] {
+            assert!(
+                shard_keeps("simple_memory", Some(shard)).is_err(),
+                "should reject {shard}"
+            );
+        }
+    }
 
     #[test]
     fn parses_scenario_ttls() {

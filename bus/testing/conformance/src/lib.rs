@@ -35,6 +35,8 @@ pub use agentbus_simulator::LatencyConfig;
 pub use agentbus_simulator::LatencyDistribution;
 use agentbus_simulator::Simulator;
 use anyhow::Result;
+#[doc(hidden)]
+pub use conformance_macros::sim_shard;
 use fbinit::FacebookInit;
 
 /// A fixture that constructs one concrete implementation in some environment.
@@ -193,15 +195,18 @@ macro_rules! sim_test {
     };
     (@run $test_fn:path, $test_name:ident, $suffix:ident, $fix:ty, $seed:expr, $create:expr) => {
         paste::paste! {
-            #[test]
-            fn [<$test_name _ $suffix>]() {
-                use $crate::SimulatorFixture as _;
-                let seed: u64 = $seed;
-                eprintln!("Simulator seed: {seed}");
-                $crate::run_sim_scenario(seed, $create, async |fixture: &$fix| {
-                    $test_fn(fixture).await
-                })
-                .expect("scenario should succeed");
+            $crate::sim_shard! {
+                $suffix,
+                #[test]
+                fn [<$test_name _ $suffix>]() {
+                    use $crate::SimulatorFixture as _;
+                    let seed: u64 = $seed;
+                    eprintln!("Simulator seed: {seed}");
+                    $crate::run_sim_scenario(seed, $create, async |fixture: &$fix| {
+                        $test_fn(fixture).await
+                    })
+                    .expect("scenario should succeed");
+                }
             }
         }
     };
@@ -219,14 +224,17 @@ pub async fn run_on_local_executor<F: std::future::Future>(test: F) -> F::Output
 macro_rules! integration_test {
     ($test_fn:path, $test_name:ident, $suffix:ident, $fix:ty) => {
         paste::paste! {
-            #[fbinit::test]
-            async fn [<$test_name _ $suffix>](fb: fbinit::FacebookInit) -> anyhow::Result<()> {
-                use $crate::IntegrationFixture as _;
-                $crate::run_on_local_executor(async {
-                    let fixture = <$fix as $crate::IntegrationFixture>::new_async(fb).await?;
-                    $test_fn(&fixture).await
-                })
-                .await
+            $crate::sim_shard! {
+                $suffix,
+                #[fbinit::test]
+                async fn [<$test_name _ $suffix>](fb: fbinit::FacebookInit) -> anyhow::Result<()> {
+                    use $crate::IntegrationFixture as _;
+                    $crate::run_on_local_executor(async {
+                        let fixture = <$fix as $crate::IntegrationFixture>::new_async(fb).await?;
+                        $test_fn(&fixture).await
+                    })
+                    .await
+                }
             }
         }
     };
@@ -264,27 +272,30 @@ macro_rules! sim_determinism_test {
     };
     (@run $test_fn:path, $test_name:ident, $suffix:ident, $fix:ty, $cardinality:tt, $seed:expr, $create:expr) => {
         paste::paste! {
-            #[test]
-            fn [<$test_name _ $suffix>]() {
-                use $crate::ConformanceFixture as _;
-                use $crate::SimulatorFixture as _;
-                let seed: u64 = $seed;
-                eprintln!("Simulator seed: {seed}");
-                let run = || {
-                    let fixture = ($create)(agentbus_simulator::Simulator::new(seed));
-                    let env = fixture.get_env();
-                    let handle = env.spawn(async move { $test_fn(&fixture).await });
-                    env.run();
-                    futures::executor::block_on(handle).expect("determinism task should complete")
-                };
-                let expected = run();
-                for _ in 1..$cardinality {
-                    assert_eq!(
-                        run(),
-                        expected,
-                        "determinism: the same seed must produce identical output across all {} runs",
-                        $cardinality,
-                    );
+            $crate::sim_shard! {
+                $suffix,
+                #[test]
+                fn [<$test_name _ $suffix>]() {
+                    use $crate::ConformanceFixture as _;
+                    use $crate::SimulatorFixture as _;
+                    let seed: u64 = $seed;
+                    eprintln!("Simulator seed: {seed}");
+                    let run = || {
+                        let fixture = ($create)(agentbus_simulator::Simulator::new(seed));
+                        let env = fixture.get_env();
+                        let handle = env.spawn(async move { $test_fn(&fixture).await });
+                        env.run();
+                        futures::executor::block_on(handle).expect("determinism task should complete")
+                    };
+                    let expected = run();
+                    for _ in 1..$cardinality {
+                        assert_eq!(
+                            run(),
+                            expected,
+                            "determinism: the same seed must produce identical output across all {} runs",
+                            $cardinality,
+                        );
+                    }
                 }
             }
         }
