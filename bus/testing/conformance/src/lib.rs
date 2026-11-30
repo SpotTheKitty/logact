@@ -317,7 +317,7 @@ macro_rules! sim_determinism_test {
 /// ```ignore
 /// conformance::define_driver! {
 ///     $,
-///     root = logact_commit_service_engine_tests,  // this test crate, by name
+///     root = logact_commit_service_common_engine_tests,  // this test crate, by name
 ///     scenario_mods = [test_scenarios, fault_injection_scenarios],  // files under `scenarios/`
 ///     fixtures = storage_fixtures,          // registry macro (variants.rs)
 ///     suite = storage,                      // name prefix for every generated macro

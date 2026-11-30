@@ -42,9 +42,9 @@ use logact_commit_service_api::CommitIntentionOutcome;
 use logact_commit_service_api::CommitResult;
 use logact_commit_service_api::CommitSvc;
 use logact_commit_service_api::CreateBusCommand;
-use logact_commit_service_engine::InMemoryStorage;
-use logact_commit_service_engine_tests::fixtures::InMemoryStorageFixture;
-use logact_commit_service_engine_tests::fixtures::ScopedStorageFixture;
+use logact_commit_service_common_engine::InMemoryStorage;
+use logact_commit_service_common_engine_tests::fixtures::InMemoryStorageFixture;
+use logact_commit_service_common_engine_tests::fixtures::ScopedStorageFixture;
 use logact_commit_service_v1::SynchronousRegisterProvider;
 use rand::RngExt as _;
 

@@ -12,7 +12,7 @@ mod defs {
 
     use anyhow::Result;
     use bytes::Bytes;
-    use logact_commit_service_engine::Storage;
+    use logact_commit_service_common_engine::Storage;
 
     use crate::fixtures::StorageTestFixture;
 

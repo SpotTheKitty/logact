@@ -11,6 +11,6 @@
 //! The entire suite is generated from the `#[scenario(...)]` annotations in
 //! `scenarios.rs` and the fixture registry in `variants.rs`.
 
-use logact_commit_service_engine_tests::storage_sim_suite;
+use logact_commit_service_common_engine_tests::storage_sim_suite;
 
 storage_sim_suite!();

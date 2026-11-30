@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use anyhow::Context;
 use bytes::Bytes;
-use logact_commit_service_engine::PerBusEngineState;
-use logact_commit_service_engine::Storage;
-use logact_commit_service_engine::engine_state_key;
+use logact_commit_service_common_engine::PerBusEngineState;
+use logact_commit_service_common_engine::Storage;
+use logact_commit_service_common_engine::engine_state_key;
 use prost::Message;
 
 use crate::Checkpoint;
@@ -87,9 +87,9 @@ impl<S: Storage> CheckpointStore for StorageCheckpoints<S> {
 mod tests {
     use agent_bus_proto_rust::agent_bus::DeciderPolicy;
     use futures::executor::block_on;
-    use logact_commit_service_engine::InMemoryStorage;
-    use logact_commit_service_engine::PerBusEngineState;
-    use logact_commit_service_engine::VersionedDecider;
+    use logact_commit_service_common_engine::InMemoryStorage;
+    use logact_commit_service_common_engine::PerBusEngineState;
+    use logact_commit_service_common_engine::VersionedDecider;
     use prost::Message;
 
     use super::*;

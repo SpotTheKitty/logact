@@ -10,13 +10,13 @@ use agent_bus_proto_rust::agent_bus::Payload;
 use agent_bus_proto_rust::agent_bus::SpeculativeDecision;
 use agent_bus_proto_rust::agent_bus::VoterConfig;
 use agent_bus_proto_rust::agent_bus::payload;
-use logact_commit_service_engine::ApplyError;
-use logact_commit_service_engine::PerBusEngineState;
-use logact_commit_service_engine::abort_payload;
-use logact_commit_service_engine::apply_policy_entry;
-use logact_commit_service_engine::load_decider_spec_from_state;
-use logact_commit_service_engine::policy_constraint_failure;
-use logact_commit_service_engine::state_voter_configs;
+use logact_commit_service_common_engine::ApplyError;
+use logact_commit_service_common_engine::PerBusEngineState;
+use logact_commit_service_common_engine::abort_payload;
+use logact_commit_service_common_engine::apply_policy_entry;
+use logact_commit_service_common_engine::load_decider_spec_from_state;
+use logact_commit_service_common_engine::policy_constraint_failure;
+use logact_commit_service_common_engine::state_voter_configs;
 
 use crate::CheckpointError;
 use crate::CheckpointResult;
@@ -153,7 +153,7 @@ mod tests {
     fn decider_state_round_trips_through_v1_engine_state() {
         let state = ReplayState {
             policy: PerBusEngineState {
-                decider: Some(logact_commit_service_engine::VersionedDecider {
+                decider: Some(logact_commit_service_common_engine::VersionedDecider {
                     policy: DeciderPolicy::FirstBooleanWins as i32,
                     id: 2,
                 }),

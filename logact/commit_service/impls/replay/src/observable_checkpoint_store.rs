@@ -14,8 +14,8 @@ use agentbus_api::Clock;
 use agentbus_api::Environment;
 use agentbus_api::LogRow;
 use agentbus_api::MonotonicInstant;
-use logact_commit_service_engine::Observability;
-use logact_commit_service_engine::StorageError;
+use logact_commit_service_common_engine::Observability;
+use logact_commit_service_common_engine::StorageError;
 
 use crate::Checkpoint;
 use crate::CheckpointError;
@@ -182,9 +182,9 @@ mod tests {
     use anyhow::anyhow;
     use futures::channel::oneshot;
     use futures::executor::block_on;
-    use logact_commit_service_engine::InMemoryStorage;
-    use logact_commit_service_engine::PerBusEngineState;
-    use logact_commit_service_engine::VersionedDecider;
+    use logact_commit_service_common_engine::InMemoryStorage;
+    use logact_commit_service_common_engine::PerBusEngineState;
+    use logact_commit_service_common_engine::VersionedDecider;
 
     use super::*;
     use crate::BackgroundCheckpoints;

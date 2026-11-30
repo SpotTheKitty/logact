@@ -10,8 +10,8 @@ use std::rc::Rc;
 use agentbus_simulator::Simulator;
 use anyhow::Result;
 use conformance::TestConfig;
-use logact_commit_service_engine::InMemoryStorage;
-use logact_commit_service_engine::RetryConfig;
+use logact_commit_service_common_engine::InMemoryStorage;
+use logact_commit_service_common_engine::RetryConfig;
 
 use crate::fixtures::Backend;
 use crate::fixtures::ConformanceFixture;

@@ -18,7 +18,7 @@ conformance_macros = { version = "0.1.0", path = "../../../../bus/testing/confor
 fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 logact_commit_service_api = { version = "0.1.0", path = "../../api" }
-logact_commit_service_engine = { version = "0.1.0", path = "../../impls/v1/engine" }
+logact_commit_service_common_engine = { version = "0.1.0", path = "../../common_engine" }
 logact_commit_service_policy_register = { version = "0.1.0", path = ".." }
 logact_commit_service_sqlite_storage = { version = "0.1.0", path = "../../impls/sqlite" }
 paste = "1.0.14"

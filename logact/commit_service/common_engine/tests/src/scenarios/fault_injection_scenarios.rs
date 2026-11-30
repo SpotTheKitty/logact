@@ -19,8 +19,8 @@ mod defs {
     use anyhow::Result;
     use bytes::Bytes;
     use futures::future::join;
-    use logact_commit_service_engine::Storage;
-    use logact_commit_service_engine::StorageError;
+    use logact_commit_service_common_engine::Storage;
+    use logact_commit_service_common_engine::StorageError;
 
     use crate::fixtures::StorageTestFixture;
     use crate::fixtures::fault_injecting::FaultInjectingStorage;

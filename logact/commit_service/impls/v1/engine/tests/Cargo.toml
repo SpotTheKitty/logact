@@ -17,12 +17,7 @@ async-trait = "0.1.92"
 bytes = { version = "1.12.1", features = ["serde"] }
 conformance = { version = "0.1.0", path = "../../../../../../bus/testing/conformance" }
 conformance_macros = { version = "0.1.0", path = "../../../../../../bus/testing/conformance_macros" }
-fbinit = { version = "0.2.0", git = "https://github.com/facebookexperimental/rust-shed.git", branch = "main" }
-futures = { version = "0.3.34", features = ["async-await", "compat"] }
 logact_commit_service_engine = { version = "0.1.0", path = ".." }
-logact_commit_service_sqlite_storage = { version = "0.1.0", path = "../../../sqlite" }
 paste = "1.0.14"
 prost = { version = "0.14.4", default-features = false }
 prost-types = { version = "0.14.4", features = ["std"], default-features = false }
-rand = "0.10.3"
-tempfile = "3.27.0"

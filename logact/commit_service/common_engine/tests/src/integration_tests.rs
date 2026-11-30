@@ -7,6 +7,6 @@
 
 //! Integration conformance tests for portable `Storage` implementations.
 
-use logact_commit_service_engine_tests::storage_integration_suite;
+use logact_commit_service_common_engine_tests::storage_integration_suite;
 
 storage_integration_suite!();

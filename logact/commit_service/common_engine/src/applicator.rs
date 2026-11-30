@@ -11,9 +11,6 @@ use agentbus_api::AgentBusError;
 
 use crate::StorageError;
 
-mod storage_write_result;
-pub use storage_write_result::StorageWriteResultExt;
-
 /// Policy operation whose parameters were rejected during engine playback.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, strum::AsRefStr)]
 pub enum MalformedPolicyBatchKind {

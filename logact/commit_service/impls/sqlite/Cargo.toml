@@ -13,7 +13,7 @@ agentbus_sqlite = { version = "0.1.0", path = "../../../../bus/impls/sqlite" }
 anyhow = "1.0.104"
 async-trait = "0.1.92"
 bytes = { version = "1.12.1", features = ["serde"] }
-logact_commit_service_engine = { version = "0.1.0", path = "../v1/engine" }
+logact_commit_service_common_engine = { version = "0.1.0", path = "../../common_engine" }
 rusqlite = { version = "0.40.0", features = ["backup", "blob", "bundled", "column_decltype", "fallible_uint", "functions", "limits", "modern_sqlite", "serde_json", "session", "vtab"] }
 
 [dev-dependencies]

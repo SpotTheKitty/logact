@@ -13,7 +13,7 @@ use bytes::Bytes;
 use logact_commit_service_api::Policy;
 use logact_commit_service_api::PolicyState;
 use logact_commit_service_api::VersionedPolicyState;
-use logact_commit_service_engine::Storage;
+use logact_commit_service_common_engine::Storage;
 use prost::Message;
 
 use crate::PolicyRegister;
@@ -118,9 +118,9 @@ mod tests {
     use agentbus_api::RetryConfig;
     use agentbus_simulator::Simulator;
     use futures::executor::block_on;
-    use logact_commit_service_engine::InMemoryStorage;
-    use logact_commit_service_engine::StorageError;
-    use logact_commit_service_engine::StorageResult;
+    use logact_commit_service_common_engine::InMemoryStorage;
+    use logact_commit_service_common_engine::StorageError;
+    use logact_commit_service_common_engine::StorageResult;
 
     use super::*;
     use crate::bootstrap_policy_register_if_absent;

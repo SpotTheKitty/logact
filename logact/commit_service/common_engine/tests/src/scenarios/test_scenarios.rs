@@ -18,8 +18,8 @@ mod defs {
 
     use anyhow::Result;
     use bytes::Bytes;
-    use logact_commit_service_engine::Storage;
-    use logact_commit_service_engine::StorageError;
+    use logact_commit_service_common_engine::Storage;
+    use logact_commit_service_common_engine::StorageError;
 
     use crate::fixtures::ConformanceFixture;
     use crate::fixtures::StorageTestFixture;

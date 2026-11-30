@@ -6,7 +6,7 @@
  */
 
 //! The policy register API: a versioned, structurally validated desired-policy
-//! register, with a [`logact_commit_service_engine::Storage`]-backed implementation and a lease-based
+//! register, with a [`logact_commit_service_common_engine::Storage`]-backed implementation and a lease-based
 //! implementation that layers over any other register.
 
 use std::time::Duration;
@@ -19,7 +19,7 @@ use agentbus_api::retry;
 use logact_commit_service_api::InvalidPolicyState;
 use logact_commit_service_api::PolicyState;
 use logact_commit_service_api::VersionedPolicyState;
-use logact_commit_service_engine::StorageError;
+use logact_commit_service_common_engine::StorageError;
 use thiserror::Error;
 
 pub mod keepalive;

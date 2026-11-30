@@ -5,8 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use super::ApplyError;
-use super::ConcurrencyError;
+use crate::ApplyError;
+use crate::ConcurrencyError;
 use crate::StorageError;
 use crate::StorageResult;
 

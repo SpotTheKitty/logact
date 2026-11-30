@@ -25,7 +25,6 @@
 use std::rc::Rc;
 
 use agent_bus_proto_rust::agent_bus::BusEntry;
-use agent_bus_proto_rust::agent_bus::DeciderPolicy;
 use agent_bus_proto_rust::agent_bus::Payload;
 use agentbus_api::AgentBusError;
 use agentbus_api::Clock;
@@ -38,11 +37,6 @@ use agentbus_api::parse_entry;
 use crate::Applicator;
 use crate::ApplyError;
 use crate::ConcurrencyError;
-use crate::DeciderFactory;
-use crate::DeciderFactoryImpl;
-use crate::InMemoryStorage;
-use crate::StateMachineSpec;
-use crate::Storage;
 use crate::StorageError;
 
 /// The observability backends shared by engine decorators for metrics,
@@ -190,50 +184,6 @@ where
         self.observability.logger.log_row(row);
 
         result
-    }
-}
-
-/// A [`DeciderFactory`] that wraps the default decider in an
-/// [`ObservableApplicator`] (kind `"decider"`).
-pub struct ObservedDeciderFactory<L, E, S = InMemoryStorage> {
-    inner: DeciderFactoryImpl<S>,
-    observability: Observability<L, E>,
-}
-
-impl<L, E, S> ObservedDeciderFactory<L, E, S> {
-    pub fn new(storage: Rc<S>, observability: Observability<L, E>) -> Self {
-        Self {
-            inner: DeciderFactoryImpl::new(storage),
-            observability,
-        }
-    }
-}
-
-impl<L, E, S> Clone for ObservedDeciderFactory<L, E, S> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-            observability: self.observability.clone(),
-        }
-    }
-}
-
-impl<S, L, E> DeciderFactory for ObservedDeciderFactory<L, E, S>
-where
-    S: Storage + 'static,
-    L: AgentbusLogger + 'static,
-    E: Environment + 'static,
-{
-    fn create_decider(
-        &self,
-        spec: StateMachineSpec<Option<i64>, DeciderPolicy>,
-    ) -> Rc<dyn Applicator> {
-        let decider = self.inner.create_decider(spec);
-        Rc::new(ObservableApplicator::new(
-            decider,
-            "decider",
-            self.observability.clone(),
-        ))
     }
 }
 

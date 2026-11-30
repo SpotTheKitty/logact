@@ -20,9 +20,9 @@ use bytes::Bytes;
 use conformance::ConformanceFixture;
 use conformance::SimulatorFixture;
 use conformance::TestConfig;
-use logact_commit_service_engine::Storage;
-use logact_commit_service_engine::StorageError;
-use logact_commit_service_engine::StorageResult;
+use logact_commit_service_common_engine::Storage;
+use logact_commit_service_common_engine::StorageError;
+use logact_commit_service_common_engine::StorageResult;
 use rand::RngExt as _;
 
 use crate::fixtures::EnvStorageFixture;

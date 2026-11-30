@@ -12,7 +12,7 @@ macro_rules! gen_applicator_test {
             #[test]
             fn [<$test_name _ $suffix>]() {
                 use $crate::applicator::fixtures::ApplicatorTestFixture;
-                use $crate::fixtures::SimulatorFixture;
+                use $crate::SimulatorFixture;
                 let seed = agentbus_simulator::generate_seed();
                 eprintln!("Simulator seed: {seed}");
                 let simulator = agentbus_simulator::Simulator::new(seed);

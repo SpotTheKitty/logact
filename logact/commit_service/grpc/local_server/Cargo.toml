@@ -20,6 +20,7 @@ agentbus_factory = { version = "0.1.0", path = "../../../../bus/core/factory" }
 anyhow = "1.0.104"
 clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 logact_commit_service_api = { version = "0.1.0", path = "../../api" }
+logact_commit_service_common_engine = { version = "0.1.0", path = "../../common_engine" }
 logact_commit_service_core = { version = "0.1.0", path = "../../core" }
 logact_commit_service_engine = { version = "0.1.0", path = "../../impls/v1/engine" }
 logact_commit_service_grpc = { version = "0.1.0", path = ".." }

@@ -90,7 +90,7 @@ mod tests {
     use agent_bus_proto_rust::agent_bus::DeciderPolicy;
     use futures::executor::block_on;
     use logact_commit_service_api::PolicyState;
-    use logact_commit_service_engine::InMemoryStorage;
+    use logact_commit_service_common_engine::InMemoryStorage;
 
     use super::*;
 

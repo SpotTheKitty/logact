@@ -11,9 +11,9 @@ use std::rc::Rc;
 use agentbus_simulator::Simulator;
 use anyhow::anyhow;
 use bytes::Bytes;
-use logact_commit_service_engine::Storage;
-use logact_commit_service_engine::StorageError;
-use logact_commit_service_engine::StorageResult;
+use logact_commit_service_common_engine::Storage;
+use logact_commit_service_common_engine::StorageError;
+use logact_commit_service_common_engine::StorageResult;
 
 /// Injects the simulator's latency into every request and response through
 /// the wrapped `Storage`, and times out callers whose response is late.

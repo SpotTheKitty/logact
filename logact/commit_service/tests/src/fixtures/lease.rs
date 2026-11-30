@@ -15,7 +15,7 @@ use agent_bus_proto_rust::agent_bus::DeciderPolicy;
 use agent_bus_proto_rust::agent_bus::VoterConfig;
 use agentbus_api::Environment;
 use agentbus_simulator::Simulator;
-use logact_commit_service_engine::InMemoryStorage;
+use logact_commit_service_common_engine::InMemoryStorage;
 use logact_commit_service_policy_register::LeaseBasedPolicyRegister;
 use logact_commit_service_policy_register::PolicyLeaseConfig;
 use logact_commit_service_policy_register::PolicyRegister;

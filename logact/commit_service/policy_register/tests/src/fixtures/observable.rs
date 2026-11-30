@@ -10,7 +10,7 @@ use std::rc::Rc;
 use agentbus_api::InMemoryLogger;
 use agentbus_api::InMemoryMetrics;
 use agentbus_simulator::Simulator;
-use logact_commit_service_engine::Observability;
+use logact_commit_service_common_engine::Observability;
 use logact_commit_service_policy_register::ObservablePolicyRegister;
 use logact_commit_service_policy_register::PolicyRegister;
 

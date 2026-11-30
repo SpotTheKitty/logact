@@ -15,7 +15,7 @@ use std::rc::Rc;
 use anyhow::Context as _;
 use anyhow::Result;
 use conformance::TestConfig;
-use logact_commit_service_engine::InMemoryStorage;
+use logact_commit_service_common_engine::InMemoryStorage;
 use logact_commit_service_inmem::InMemCommitService;
 use logact_commit_service_v1::SynchronousRegisterProvider;
 

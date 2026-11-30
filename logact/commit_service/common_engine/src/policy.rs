@@ -141,7 +141,7 @@ pub fn apply_policy_entry(
 }
 
 /// Apply `batch`, logged at `entry_position`, to `state`.
-pub(crate) fn apply_policy_batch(
+pub fn apply_policy_batch(
     state: &mut PerBusEngineState,
     batch: &PolicyBatch,
     entry_position: i64,

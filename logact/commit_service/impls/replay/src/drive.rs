@@ -16,11 +16,11 @@ use anyhow::Context;
 use logact_commit_service_api::CommitError;
 use logact_commit_service_api::CommitIntentionOutcome;
 use logact_commit_service_api::CommitResult;
-use logact_commit_service_engine::ApplyError;
-use logact_commit_service_engine::StateMachineSpec;
-use logact_commit_service_engine::VoterFactory;
-use logact_commit_service_engine::forced_abort;
-use logact_commit_service_engine::outcome_for;
+use logact_commit_service_common_engine::ApplyError;
+use logact_commit_service_common_engine::StateMachineSpec;
+use logact_commit_service_common_engine::VoterFactory;
+use logact_commit_service_common_engine::forced_abort;
+use logact_commit_service_common_engine::outcome_for;
 use prost::Message;
 
 use crate::ReplayState;

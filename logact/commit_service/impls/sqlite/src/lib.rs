@@ -12,9 +12,9 @@ use std::path::Path;
 use agentbus_sqlite::SqliteDb;
 use anyhow::Error as AnyhowError;
 use bytes::Bytes;
-use logact_commit_service_engine::Storage;
-use logact_commit_service_engine::StorageError;
-use logact_commit_service_engine::StorageResult;
+use logact_commit_service_common_engine::Storage;
+use logact_commit_service_common_engine::StorageError;
+use logact_commit_service_common_engine::StorageResult;
 use rusqlite::ErrorCode;
 
 /// CommitService storage backed by SQLite.

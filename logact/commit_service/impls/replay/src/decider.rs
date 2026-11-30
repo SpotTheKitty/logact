@@ -8,9 +8,9 @@
 use agent_bus_proto_rust::agent_bus::DeciderPolicy;
 use agent_bus_proto_rust::agent_bus::Payload;
 use agent_bus_proto_rust::agent_bus::payload;
-use logact_commit_service_engine::decider_transitions::first_boolean_wins;
-use logact_commit_service_engine::decider_transitions::off_by_default;
-use logact_commit_service_engine::decider_transitions::on_by_default;
+use logact_commit_service_common_engine::decider_transitions::first_boolean_wins;
+use logact_commit_service_common_engine::decider_transitions::off_by_default;
+use logact_commit_service_common_engine::decider_transitions::on_by_default;
 use logact_commit_service_policy_proto_rust::logact_commit_service_engine_state::FirstBooleanWinsState;
 use logact_commit_service_policy_proto_rust::logact_commit_service_engine_state::ReplayDeciderState;
 use logact_commit_service_policy_proto_rust::logact_commit_service_engine_state::replay_decider_state;

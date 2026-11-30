@@ -8,7 +8,7 @@
 use std::rc::Rc;
 
 use agentbus_simulator::Simulator;
-use logact_commit_service_engine::InMemoryStorage;
+use logact_commit_service_common_engine::InMemoryStorage;
 use logact_commit_service_policy_register::StoragePolicyRegister;
 
 use crate::fixtures::ConformanceFixture;

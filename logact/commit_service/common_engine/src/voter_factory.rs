@@ -5,7 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-//! V1 implementation of the engine `VoterFactory` trait.
+//! The built-in `VoterFactory` implementations: LLM and rule-based voters.
 
 use std::rc::Rc;
 
@@ -20,15 +20,37 @@ use agentbus_api::voter::Voter;
 use anyhow::Context;
 use anyhow::Result;
 use llm_voter_proto_rust::llm_voter::LlmVoterConfig;
-use logact_commit_service_engine::Applicator;
-use logact_commit_service_engine::ImmutableVoter;
-use logact_commit_service_engine::Observability;
-use logact_commit_service_engine::ObservableApplicator;
-use logact_commit_service_engine::StateMachineSpec;
-use logact_commit_service_engine::StatelessVoterAdapter;
-use logact_commit_service_engine::VoterFactory;
+use logact_commit_service_api::Policy;
 use prost::Name;
 use rule_based_voter_proto_rust::rule_based_voter::RuleBasedVoterConfig;
+
+use crate::Applicator;
+use crate::ImmutableVoter;
+use crate::Observability;
+use crate::ObservableApplicator;
+use crate::StateMachineSpec;
+use crate::StatelessVoterAdapter;
+
+pub trait VoterFactory {
+    /// Validate a voter config without constructing a voter or touching storage.
+    fn validate_config(&self, config: Option<&VoterConfig>) -> Result<VoterConfig>;
+
+    /// Build a voter from its stable ID and full typed config.
+    fn create_voter(
+        &self,
+        spec: &StateMachineSpec<String, VoterConfig>,
+    ) -> Result<Rc<dyn Applicator>>;
+}
+
+/// Validate every voter config in `policy` against the consumer's voter factory.
+pub fn validate_voter_configs(voter_factory: &impl VoterFactory, policy: &Policy) -> Result<()> {
+    for (voter_id, config) in &policy.voters {
+        voter_factory
+            .validate_config(Some(config))
+            .with_context(|| format!("voter '{voter_id}' has invalid config"))?;
+    }
+    Ok(())
+}
 
 fn unsupported_config(config: &VoterConfig, expected_type_url: &str) -> anyhow::Error {
     let got = match config.config.as_ref() {
@@ -242,8 +264,6 @@ mod tests {
     use agentbus_api::RealEnvironment;
     use futures::executor::block_on;
     use llm_voter_proto_rust::llm_voter::LlmVoterConfig;
-    use logact_commit_service_engine::Observability;
-    use logact_commit_service_engine::VoterFactory;
     use prost_types::Any;
     use rule_based_voter_proto_rust::rule_based_voter::RuleBasedVoterConfig;
     use rule_based_voter_proto_rust::rule_based_voter::VoterRule;

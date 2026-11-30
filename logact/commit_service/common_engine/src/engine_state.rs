@@ -5,17 +5,16 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use bytes::Bytes;
+use agent_bus_proto_rust::agent_bus::DeciderPolicy;
+use agent_bus_proto_rust::agent_bus::VoterConfig;
 pub use logact_commit_service_policy_proto_rust::logact_commit_service_engine_state::PerBusEngineState;
 pub use logact_commit_service_policy_proto_rust::logact_commit_service_engine_state::VersionedDecider;
-use prost::Message;
 
 use crate::ApplyError;
-use crate::Storage;
-use crate::StorageError;
-use crate::StorageResult;
+use crate::StateMachineSpec;
 
-/// Storage namespace for the v1 engine and its applicators.
+/// Storage namespace for commit-service metadata: engine state, replay
+/// checkpoints and the policy register. Persisted keys depend on it.
 pub const ENGINE_STORAGE_PREFIX: &str = "engine/v1/";
 
 /// Return the logical storage key for one bus's engine state.
@@ -26,85 +25,84 @@ pub fn engine_state_key(bus_id: &str) -> String {
     format!("engine:state:{bus_id}")
 }
 
-/// Failure while loading persisted engine state.
-#[derive(Debug, thiserror::Error)]
-pub enum EngineStateLoadError {
-    /// Reading the state from storage failed.
-    #[error(transparent)]
-    Storage(StorageError),
-
-    /// The stored bytes could not be decoded as engine state.
-    #[error("decoding engine state: {0}")]
-    Decode(#[source] prost::DecodeError),
-}
-
-impl From<EngineStateLoadError> for ApplyError {
-    fn from(error: EngineStateLoadError) -> Self {
-        match error {
-            EngineStateLoadError::Storage(error) => Self::Storage(error),
-            EngineStateLoadError::Decode(error) => Self::InvalidEngineState {
-                message: format!("decoding engine state: {error}"),
-            },
+/// Resolve the decider configuration and identity.
+pub fn load_decider_spec_from_state(
+    state: &PerBusEngineState,
+) -> std::result::Result<StateMachineSpec<Option<i64>, DeciderPolicy>, ApplyError> {
+    match &state.decider {
+        Some(config) => {
+            let policy = DeciderPolicy::try_from(config.policy).map_err(|_| {
+                ApplyError::InvalidEngineState {
+                    message: format!("unrecognized decider policy {}", config.policy),
+                }
+            })?;
+            Ok(StateMachineSpec::new(Some(config.id), policy))
         }
+        None => Ok(StateMachineSpec::new(None, DeciderPolicy::OnByDefault)),
     }
 }
 
-/// Load a bus's engine state from storage. Returns `(state, stored_position)`,
-/// where `stored_position` is `None` if the key doesn't exist (for CAS).
-pub async fn load_engine_state(
-    storage: &impl Storage,
-    bus_id: &str,
-) -> std::result::Result<(PerBusEngineState, Option<i64>), EngineStateLoadError> {
-    let stored = storage
-        .get(&engine_state_key(bus_id))
-        .await
-        .map_err(EngineStateLoadError::Storage)?;
-    Ok(match stored {
-        Some((b, pos)) => (
-            PerBusEngineState::decode(b.as_ref()).map_err(EngineStateLoadError::Decode)?,
-            Some(pos),
-        ),
-        None => (PerBusEngineState::default(), None),
-    })
-}
-
-/// Save a bus's engine state to storage by compare-and-swap.
-pub async fn save_engine_state(
-    state: &PerBusEngineState,
-    storage: &impl Storage,
-    bus_id: &str,
-    expected: Option<i64>,
-    new_position: i64,
-) -> StorageResult<bool> {
-    storage
-        .put(
-            &engine_state_key(bus_id),
-            Bytes::from(state.encode_to_vec()),
-            expected,
-            new_position,
-        )
-        .await
+/// Installed voter configs in dispatch order.
+pub fn state_voter_configs(state: &PerBusEngineState) -> Vec<(String, VoterConfig)> {
+    let mut configs: Vec<_> = state
+        .voters
+        .iter()
+        .map(|(voter_id, config)| (voter_id.clone(), config.clone()))
+        .collect();
+    // Voter ids may be caller-assigned strings (not just numeric log positions),
+    // so order them lexicographically for a deterministic, total order.
+    configs.sort_by(|(a, _), (b, _)| a.cmp(b));
+    configs
 }
 
 #[cfg(test)]
 mod tests {
-    use futures::executor::block_on;
+    use prost::Message;
 
     use super::*;
-    use crate::storage::FaultyStorage;
 
     #[test]
-    fn load_preserves_storage_error_category() {
-        let error = block_on(load_engine_state(&FaultyStorage::GetTimeout, "bus-1"))
-            .expect_err("storage get should fail");
+    fn unconfigured_bus_uses_default_policy() {
+        let state = PerBusEngineState::default();
 
-        assert!(
-            matches!(
-                error,
-                EngineStateLoadError::Storage(StorageError::Timeout(_))
-            ),
-            "storage category should survive the engine-state boundary, got {error:?}"
-        );
+        let spec = load_decider_spec_from_state(&state)
+            .expect("an unconfigured bus should use the default policy");
+        assert_eq!(spec.config, DeciderPolicy::OnByDefault);
+        assert_eq!(spec.id, None);
+    }
+
+    #[test]
+    fn configured_bus_uses_its_policy_id() {
+        let state = PerBusEngineState {
+            decider: Some(VersionedDecider {
+                policy: DeciderPolicy::FirstBooleanWins as i32,
+                id: 17,
+            }),
+            ..Default::default()
+        };
+
+        let spec = load_decider_spec_from_state(&state)
+            .expect("a recognized configured policy should load");
+        assert_eq!(spec.config, DeciderPolicy::FirstBooleanWins);
+        assert_eq!(spec.id, Some(17));
+    }
+
+    #[test]
+    fn unrecognized_persisted_policy_is_an_error() {
+        let state = PerBusEngineState {
+            decider: Some(VersionedDecider { policy: 99, id: 17 }),
+            ..Default::default()
+        };
+
+        let error = match load_decider_spec_from_state(&state) {
+            Ok(_) => panic!("an unrecognized persisted policy should fail playback"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error,
+            ApplyError::InvalidEngineState { ref message }
+                if message.contains("unrecognized decider policy 99")
+        ));
     }
 
     /// The hand-written prost messages these generated types replaced.

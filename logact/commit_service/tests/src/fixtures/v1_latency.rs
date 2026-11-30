@@ -19,11 +19,11 @@ use agentbus_tests::simulator::Simulator;
 use anyhow::Result;
 use conformance::ConformanceFixture;
 use conformance::TestConfig;
-use logact_commit_service_engine::InMemoryStorage;
-use logact_commit_service_engine_tests::fixtures::FaultInjectingStorageFixture;
-use logact_commit_service_engine_tests::fixtures::InMemoryStorageFixture;
-use logact_commit_service_engine_tests::fixtures::fault_injecting::StorageFaultConfig;
-use logact_commit_service_engine_tests::fixtures::fault_injecting::StorageFaults;
+use logact_commit_service_common_engine::InMemoryStorage;
+use logact_commit_service_common_engine_tests::fixtures::FaultInjectingStorageFixture;
+use logact_commit_service_common_engine_tests::fixtures::InMemoryStorageFixture;
+use logact_commit_service_common_engine_tests::fixtures::fault_injecting::StorageFaultConfig;
+use logact_commit_service_common_engine_tests::fixtures::fault_injecting::StorageFaults;
 use logact_commit_service_v1::SynchronousRegisterProvider;
 use rand::distr::Uniform;
 

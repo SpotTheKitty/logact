@@ -16,9 +16,9 @@ use std::rc::Rc;
 use agentbus_simulator::Simulator;
 use anyhow::Result;
 use conformance::TestConfig;
-use logact_commit_service_engine::RetryConfig;
-use logact_commit_service_engine::RetryingStorage;
-use logact_commit_service_engine::Storage;
+use logact_commit_service_common_engine::RetryConfig;
+use logact_commit_service_common_engine::RetryingStorage;
+use logact_commit_service_common_engine::Storage;
 
 pub mod fault_injecting;
 pub mod in_memory;

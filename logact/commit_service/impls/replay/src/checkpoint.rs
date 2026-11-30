@@ -5,7 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use logact_commit_service_engine::StorageError;
+use logact_commit_service_common_engine::StorageError;
 use thiserror::Error;
 
 use crate::ReplayState;

@@ -22,7 +22,7 @@ use crate::ApplyError;
 use crate::DeciderState;
 use crate::Storage;
 use crate::StorageResult;
-use crate::applicator::StorageWriteResultExt;
+use crate::StorageWriteResultExt;
 use crate::decider_transitions::first_boolean_wins;
 use crate::decider_transitions::off_by_default;
 use crate::decider_transitions::on_by_default;
@@ -244,7 +244,7 @@ mod tests {
     use crate::InMemoryStorage;
     use crate::StateMachineSpec;
     use crate::StorageError;
-    use crate::storage::FaultyStorage;
+    use crate::faulty_storage::FaultyStorage;
 
     fn entry(position: i64, p: payload::Payload) -> BusEntry {
         BusEntry {

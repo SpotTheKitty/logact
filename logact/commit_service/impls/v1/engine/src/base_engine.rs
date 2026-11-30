@@ -9,7 +9,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use agent_bus_proto_rust::agent_bus::Abort;
 use agent_bus_proto_rust::agent_bus::AppendRequest;
 use agent_bus_proto_rust::agent_bus::BusEntry;
 use agent_bus_proto_rust::agent_bus::BusId;
@@ -17,7 +16,6 @@ use agent_bus_proto_rust::agent_bus::CheckTailRequest;
 use agent_bus_proto_rust::agent_bus::DeciderPolicy;
 use agent_bus_proto_rust::agent_bus::Payload;
 use agent_bus_proto_rust::agent_bus::SelectivePollType;
-use agent_bus_proto_rust::agent_bus::VoterConfig;
 use agent_bus_proto_rust::agent_bus::intention;
 use agent_bus_proto_rust::agent_bus::payload;
 use agentbus_api::AgentBus;
@@ -29,9 +27,7 @@ use agentbus_api::RetryFailure;
 use agentbus_api::helpers::get_payload_type;
 use agentbus_api::helpers::read_range;
 use agentbus_api::retry;
-use anyhow::Context;
 use anyhow::Result;
-use logact_commit_service_api::Policy;
 use logact_commit_service_api::PolicyProvider;
 
 use crate::Applicator;
@@ -39,44 +35,30 @@ use crate::ApplyError;
 use crate::ConcurrencyError;
 use crate::EngineStateLoadError;
 use crate::FirstBooleanWinsApplicator;
+use crate::InMemoryStorage;
 use crate::OffByDefaultApplicator;
 use crate::OnByDefaultApplicator;
 use crate::PerBusEngineState;
+use crate::ProposalOutcome;
 use crate::StateMachineSpec;
 use crate::Storage;
 use crate::StorageError;
-use crate::applicator::StorageWriteResultExt;
+use crate::StorageWriteResultExt;
+use crate::VoterFactory;
+use crate::abort_payload;
+use crate::apply_policy_batch;
+use crate::apply_policy_entry;
+use crate::forced_abort;
+use crate::installed_policy;
+use crate::load_decider_spec_from_state;
 use crate::load_engine_state;
-use crate::policy::apply_policy_batch;
-use crate::policy::apply_policy_entry;
-use crate::policy::installed_policy;
-use crate::policy::plan;
-use crate::policy::policy_batch_payload;
-use crate::policy::policy_constraint_failure;
+use crate::outcome_for;
+use crate::plan_policy_batch as plan;
+use crate::policy_batch_payload;
+use crate::policy_constraint_failure;
 use crate::save_engine_state;
-use crate::storage::InMemoryStorage;
+use crate::state_voter_configs;
 use crate::storage_concurrency_retry::ConcurrencyRetryPolicy;
-
-pub trait VoterFactory {
-    /// Validate a voter config without constructing a voter or touching storage.
-    fn validate_config(&self, config: Option<&VoterConfig>) -> Result<VoterConfig>;
-
-    /// Build a voter from its stable ID and full typed config.
-    fn create_voter(
-        &self,
-        spec: &StateMachineSpec<String, VoterConfig>,
-    ) -> Result<Rc<dyn Applicator>>;
-}
-
-/// Validate every voter config in `policy` against the consumer's voter factory.
-pub fn validate_voter_configs(voter_factory: &impl VoterFactory, policy: &Policy) -> Result<()> {
-    for (voter_id, config) in &policy.voters {
-        voter_factory
-            .validate_config(Some(config))
-            .with_context(|| format!("voter '{voter_id}' has invalid config"))?;
-    }
-    Ok(())
-}
 
 #[derive(Clone)]
 pub struct ApplicatorBinding {
@@ -143,16 +125,6 @@ impl<S: Storage + 'static> DeciderFactory for DeciderFactoryImpl<S> {
     }
 }
 
-pub struct ProposalOutcome {
-    pub approved: bool,
-    pub reason: String,
-    /// Bus log position where the intention was appended — a logical timestamp
-    /// giving its serialization order on the agent's log. This is the intention's
-    /// own slot, not the later `Commit`/`Abort`, so an intention orders ahead of
-    /// any policy change that lands while it is being decided.
-    pub log_position: i64,
-}
-
 /// Error returned by [`BaseEngine`] operations.
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -205,53 +177,6 @@ impl From<EngineStateLoadError> for EngineError {
                 Self::InvalidEngineState(anyhow::Error::new(error))
             }
         }
-    }
-}
-
-/// Extract the outcome for `proposed_position` from a payload, if it is the
-/// matching `Commit`/`Abort`. The reported position is the intention's own append
-/// slot (`proposed_position`), not the deciding entry's.
-pub fn outcome_for(payload: &Payload, proposed_position: i64) -> Option<ProposalOutcome> {
-    match &payload.payload {
-        Some(payload::Payload::Commit(c)) if c.intention_id == proposed_position => {
-            Some(ProposalOutcome {
-                approved: true,
-                reason: c.reason.clone(),
-                log_position: proposed_position,
-            })
-        }
-        Some(payload::Payload::Abort(a)) if a.intention_id == proposed_position => {
-            Some(ProposalOutcome {
-                approved: false,
-                reason: a.reason.clone(),
-                log_position: proposed_position,
-            })
-        }
-        _ => None,
-    }
-}
-
-/// The decision the engine forces when the log drains without one for the
-/// intention, so `propose` always returns an outcome.
-///
-/// Safe under first-decision-wins: readers return the *first* `Commit`/`Abort`
-/// for the intention, and this abort is appended only after the whole log was
-/// read with no decision found — so it lands ahead of anything a later vote could
-/// produce and every reader agrees on it; a later decision is a redundant no-op.
-/// If a real decision instead raced in just ahead of the abort, it takes the
-/// earlier position and wins, so the abort never overrides an earlier decision.
-/// (No assumption about inline vs. async voters is needed.)
-pub fn forced_abort(intention_id: i64) -> Payload {
-    abort_payload(intention_id, "no decision before the log was drained")
-}
-
-/// An `Abort` for `intention_id` with `reason`.
-pub fn abort_payload(intention_id: i64, reason: &str) -> Payload {
-    Payload {
-        payload: Some(payload::Payload::Abort(Abort {
-            intention_id,
-            reason: reason.to_string(),
-        })),
     }
 }
 
@@ -946,36 +871,6 @@ where
             position: Some(entry_position),
         })
     }
-}
-
-/// Resolve the decider configuration and identity.
-pub fn load_decider_spec_from_state(
-    state: &PerBusEngineState,
-) -> std::result::Result<StateMachineSpec<Option<i64>, DeciderPolicy>, ApplyError> {
-    match &state.decider {
-        Some(config) => {
-            let policy = DeciderPolicy::try_from(config.policy).map_err(|_| {
-                ApplyError::InvalidEngineState {
-                    message: format!("unrecognized decider policy {}", config.policy),
-                }
-            })?;
-            Ok(StateMachineSpec::new(Some(config.id), policy))
-        }
-        None => Ok(StateMachineSpec::new(None, DeciderPolicy::OnByDefault)),
-    }
-}
-
-/// Installed voter configs in dispatch order.
-pub fn state_voter_configs(state: &PerBusEngineState) -> Vec<(String, VoterConfig)> {
-    let mut configs: Vec<_> = state
-        .voters
-        .iter()
-        .map(|(voter_id, config)| (voter_id.clone(), config.clone()))
-        .collect();
-    // Voter ids may be caller-assigned strings (not just numeric log positions),
-    // so order them lexicographically for a deterministic, total order.
-    configs.sort_by(|(a, _), (b, _)| a.cmp(b));
-    configs
 }
 
 #[cfg(test)]

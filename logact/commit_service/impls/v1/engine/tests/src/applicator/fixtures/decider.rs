@@ -12,9 +12,9 @@ use agentbus_simulator::Simulator;
 use logact_commit_service_engine::FirstBooleanWinsApplicator;
 use logact_commit_service_engine::InMemoryStorage;
 
+use crate::SimulatorFixture;
 use crate::applicator::fixtures::ApplicatorTestFixture;
 use crate::applicator::fixtures::intention_entry;
-use crate::fixtures::SimulatorFixture;
 
 pub struct DeciderApplicatorFixture {
     env: Rc<Simulator>,
