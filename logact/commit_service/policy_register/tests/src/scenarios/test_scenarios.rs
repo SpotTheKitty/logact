@@ -25,12 +25,15 @@ mod defs {
     use futures::future::select;
     use logact_commit_service_api::PolicyState;
     use logact_commit_service_api::VersionedPolicyState;
+    use logact_commit_service_policy_register::LeaseBasedPolicyRegister;
+    use logact_commit_service_policy_register::PolicyLeaseConfig;
     use logact_commit_service_policy_register::PolicyRegister;
     use logact_commit_service_policy_register::PolicyRegisterError;
     use prost_types::Any;
 
     use crate::fixtures::LeasedFixture;
     use crate::fixtures::PolicyRegisterTestFixture;
+    use crate::fixtures::lease::CONFIG;
 
     fn policy(decider_policy: DeciderPolicy) -> PolicyState {
         PolicyState {
@@ -450,6 +453,54 @@ mod defs {
             reader.read_validated().await?.version,
             published,
             "a protocol write should enable caching"
+        );
+        Ok(())
+    }
+
+    /// A write that grants 0-second leases turns caching off safely: it drains
+    /// the leases readers hold before publishing, and readers do not cache what
+    /// it publishes, so no later update is hidden by a cached policy.
+    #[scenario_for(
+        logact_commit_service_policy_register_tests::fixtures::LeaseBasedPolicyRegisterFixture<
+            logact_commit_service_policy_register_tests::fixtures::InMemoryPolicyRegisterFixture,
+        >,
+        suffix = lease_in_memory,
+        sim_only
+    )]
+    pub async fn run_test_zero_lease_write_deactivates_caching<F>(fixture: &F) -> Result<()>
+    where
+        F: LeasedFixture<Impl: PolicyRegister>,
+    {
+        let reader = fixture.create_impl();
+        // Shares the readers' drift allowance; only the lease it grants differs.
+        let deactivating = LeaseBasedPolicyRegister::new(
+            fixture.create_inner(),
+            fixture.get_env(),
+            PolicyLeaseConfig {
+                lease_duration: Duration::ZERO,
+                ..CONFIG
+            },
+        );
+        let state = policy(DeciderPolicy::OnByDefault);
+        let leased = fixture.create_impl().set_policy(&state, None).await?;
+        reader.read_validated().await?;
+        let deactivated = deactivating.set_policy(&state, Some(leased)).await?;
+        assert_eq!(
+            reader.read_validated().await?.version,
+            deactivated,
+            "the deactivation should drain the reader's lease before publishing"
+        );
+
+        // A write that bypasses the protocol shows at once only if nothing is cached.
+        let state = policy(DeciderPolicy::OffByDefault);
+        let version = fixture
+            .create_inner()
+            .set_policy(&state, Some(deactivated))
+            .await?;
+        assert_eq!(
+            reader.read_validated().await?,
+            VersionedPolicyState { state, version },
+            "a 0-second lease should not be cached"
         );
         Ok(())
     }

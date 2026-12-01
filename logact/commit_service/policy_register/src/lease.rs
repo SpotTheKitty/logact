@@ -28,7 +28,8 @@ use crate::PolicyRegisterError;
 use crate::PolicyRegisterResult;
 
 /// Timing bounds for commit-service policy registers. Every reader and every
-/// writer of a register must use the same bounds.
+/// writer of a register must use the same drift allowance; each value stores
+/// its own lease duration.
 pub const DEFAULT_POLICY_LEASE_CONFIG: PolicyLeaseConfig = PolicyLeaseConfig {
     lease_duration: Duration::from_secs(5 * 60),
     drift_allowance: Duration::from_secs(30),
@@ -45,7 +46,7 @@ pub const DEFAULT_POLICY_LEASE_CONFIG: PolicyLeaseConfig = PolicyLeaseConfig {
 /// written without the protocol and is read without caching, so readers can
 /// adopt the protocol while other writers remain; the first write through the
 /// protocol enables caching. After that, every writer of the inner register
-/// must use this protocol with the same timing bounds.
+/// must use this protocol with the same drift allowance.
 ///
 /// Versions are the inner register's versions of published policies.
 /// Reservations and recoveries rewrite the inner register without changing the
@@ -65,7 +66,8 @@ impl<R: PolicyRegister, E> Clone for LeaseBasedPolicyRegister<R, E> {
 }
 
 impl<R: PolicyRegister, E: Environment> LeaseBasedPolicyRegister<R, E> {
-    /// Wrap `register` using the lease timing bounds agreed by all participants.
+    /// Wrap `register`, granting `config.lease_duration` on writes. Every
+    /// participant must use the same `config.drift_allowance`.
     pub fn new(register: R, environment: Rc<E>, config: PolicyLeaseConfig) -> Self {
         Self {
             key: register.key().to_string(),
