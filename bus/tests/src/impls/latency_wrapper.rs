@@ -17,6 +17,7 @@ use agentbus_api::AuthorizationError;
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
+use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::RequestContext;
 use agentbus_api::RequestGate;
 use agentbus_api::TailError;
@@ -24,6 +25,7 @@ use agentbus_api::TailResult;
 use agentbus_api::TailableSpace;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
+use agentbus_api::WriteFence;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -176,6 +178,49 @@ impl<T: ConditionalWriteSpace + Clone + 'static> ConditionalWriteSpace for Laten
         self.call(async move |space| space.read(&space_id, address).await)
             .await
             .unwrap_or_else(conditional_write_timeout)
+    }
+}
+
+impl<T: FencedConditionalWriteSpace + Clone + 'static> FencedConditionalWriteSpace
+    for LatencyWrapper<T>
+{
+    async fn read_fence(&self, space_id: &str) -> ConditionalWriteResult<Option<WriteFence>> {
+        let space_id = space_id.to_owned();
+        self.call(async move |space| space.read_fence(&space_id).await)
+            .await
+            .unwrap_or_else(conditional_write_timeout)
+    }
+
+    async fn write_fence(
+        &mut self,
+        space_id: &str,
+        expected_version: Option<Version>,
+        value: Bytes,
+    ) -> ConditionalWriteResult<Option<WriteFence>> {
+        let space_id = space_id.to_owned();
+        self.call_mut(async move |mut space| {
+            space.write_fence(&space_id, expected_version, value).await
+        })
+        .await
+        .unwrap_or_else(conditional_write_timeout)
+    }
+
+    async fn write_fenced(
+        &mut self,
+        space_id: &str,
+        address: u64,
+        expected_version: Option<Version>,
+        value: Bytes,
+        fence: WriteFence,
+    ) -> ConditionalWriteResult<Option<Version>> {
+        let space_id = space_id.to_owned();
+        self.call_mut(async move |mut space| {
+            space
+                .write_fenced(&space_id, address, expected_version, value, fence)
+                .await
+        })
+        .await
+        .unwrap_or_else(conditional_write_timeout)
     }
 }
 

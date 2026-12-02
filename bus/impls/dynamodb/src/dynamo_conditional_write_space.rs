@@ -8,23 +8,34 @@
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
+use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::TailError;
 use agentbus_api::TailResult;
 use agentbus_api::TailableSpace;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
+use agentbus_api::WriteFence;
 use anyhow::Context;
 use anyhow::Error as AnyhowError;
 use anyhow::Result;
+use anyhow::anyhow;
+use aws_sdk_dynamodb::operation::transact_write_items::TransactWriteItemsError;
+use aws_sdk_dynamodb::primitives::Blob;
 use aws_sdk_dynamodb::types::AttributeValue;
+use aws_sdk_dynamodb::types::ConditionCheck;
 use aws_sdk_dynamodb::types::KeySchemaElement;
 use aws_sdk_dynamodb::types::KeyType;
+use aws_sdk_dynamodb::types::Put;
+use aws_sdk_dynamodb::types::TransactWriteItem;
 use bytes::Bytes;
 
 const SPACE_ID_COLUMN: &str = "space_id";
 const ADDRESS_COLUMN: &str = "address";
 const VAL_COLUMN: &str = "val";
 const VER_COLUMN: &str = "ver";
+/// The fence slot's sort key: outside the unsigned address range, so reads by
+/// address never reach it and `tail`, which queries from address 0, skips it.
+const FENCE_SORT_KEY: &str = "-1";
 
 /// A ConditionalWriteSpace backed by DynamoDB.
 #[derive(Clone)]
@@ -82,8 +93,11 @@ impl TailableSpace for DynamoConditionalWriteSpace {
             .client
             .query()
             .table_name(&self.table_name)
-            .key_condition_expression(format!("{} = :sid", SPACE_ID_COLUMN))
+            .key_condition_expression(format!(
+                "{SPACE_ID_COLUMN} = :sid AND {ADDRESS_COLUMN} >= :first"
+            ))
             .expression_attribute_values(":sid", AttributeValue::S(space_id.to_string()))
+            .expression_attribute_values(":first", AttributeValue::N("0".to_owned()))
             .projection_expression(ADDRESS_COLUMN)
             .scan_index_forward(false)
             .consistent_read(true)
@@ -115,27 +129,17 @@ impl TailableSpace for DynamoConditionalWriteSpace {
     }
 }
 
-impl ConditionalWriteSpace for DynamoConditionalWriteSpace {
-    async fn write(
-        &mut self,
+impl DynamoConditionalWriteSpace {
+    async fn put_entry(
+        &self,
         space_id: &str,
-        address: u64,
+        sort_key: String,
         expected_version: Option<Version>,
         value: Bytes,
     ) -> ConditionalWriteResult<Option<Version>> {
-        let (new_version, condition_expr, condition_val) = match expected_version {
-            None => (0u64, "attribute_not_exists(#ver)", None),
-            Some(v) => {
-                let current = match try_version_to_u64(&v) {
-                    Some(n) => n,
-                    None => return Ok(None),
-                };
-                (
-                    current + 1,
-                    "#ver = :expected_ver",
-                    Some(current.to_string()),
-                )
-            }
+        let Some((new_version, condition_expr, condition_val)) = write_condition(expected_version)
+        else {
+            return Ok(None);
         };
 
         // TODO: Handle values exceeding the DynamoDB 400KB item size limit.
@@ -144,12 +148,9 @@ impl ConditionalWriteSpace for DynamoConditionalWriteSpace {
             .put_item()
             .table_name(&self.table_name)
             .item(SPACE_ID_COLUMN, AttributeValue::S(space_id.to_string()))
-            .item(ADDRESS_COLUMN, AttributeValue::N(address.to_string()))
+            .item(ADDRESS_COLUMN, AttributeValue::N(sort_key))
             .item(VER_COLUMN, AttributeValue::N(new_version.to_string()))
-            .item(
-                VAL_COLUMN,
-                AttributeValue::B(aws_sdk_dynamodb::primitives::Blob::new(value)),
-            )
+            .item(VAL_COLUMN, AttributeValue::B(Blob::new(value)))
             .condition_expression(condition_expr)
             .expression_attribute_names("#ver", VER_COLUMN);
 
@@ -172,17 +173,17 @@ impl ConditionalWriteSpace for DynamoConditionalWriteSpace {
         }
     }
 
-    async fn read(
+    async fn get_entry(
         &self,
         space_id: &str,
-        address: u64,
+        sort_key: String,
     ) -> ConditionalWriteResult<Option<VersionedValue>> {
         let result = self
             .client
             .get_item()
             .table_name(&self.table_name)
             .key(SPACE_ID_COLUMN, AttributeValue::S(space_id.to_string()))
-            .key(ADDRESS_COLUMN, AttributeValue::N(address.to_string()))
+            .key(ADDRESS_COLUMN, AttributeValue::N(sort_key))
             .consistent_read(true)
             .send()
             .await
@@ -211,6 +212,142 @@ impl ConditionalWriteSpace for DynamoConditionalWriteSpace {
 
         Ok(Some(VersionedValue { version, value }))
     }
+}
+
+impl ConditionalWriteSpace for DynamoConditionalWriteSpace {
+    async fn write(
+        &mut self,
+        space_id: &str,
+        address: u64,
+        expected_version: Option<Version>,
+        value: Bytes,
+    ) -> ConditionalWriteResult<Option<Version>> {
+        self.put_entry(space_id, address.to_string(), expected_version, value)
+            .await
+    }
+
+    async fn read(
+        &self,
+        space_id: &str,
+        address: u64,
+    ) -> ConditionalWriteResult<Option<VersionedValue>> {
+        self.get_entry(space_id, address.to_string()).await
+    }
+}
+
+impl FencedConditionalWriteSpace for DynamoConditionalWriteSpace {
+    async fn read_fence(&self, space_id: &str) -> ConditionalWriteResult<Option<WriteFence>> {
+        Ok(self
+            .get_entry(space_id, FENCE_SORT_KEY.to_owned())
+            .await?
+            .map(|VersionedValue { version, value }| WriteFence { version, value }))
+    }
+
+    async fn write_fence(
+        &mut self,
+        space_id: &str,
+        expected_version: Option<Version>,
+        value: Bytes,
+    ) -> ConditionalWriteResult<Option<WriteFence>> {
+        Ok(self
+            .put_entry(
+                space_id,
+                FENCE_SORT_KEY.to_owned(),
+                expected_version,
+                value.clone(),
+            )
+            .await?
+            .map(|version| WriteFence { version, value }))
+    }
+
+    async fn write_fenced(
+        &mut self,
+        space_id: &str,
+        address: u64,
+        expected_version: Option<Version>,
+        value: Bytes,
+        fence: WriteFence,
+    ) -> ConditionalWriteResult<Option<Version>> {
+        let fence_version = try_version_to_u64(&fence.version).ok_or_else(|| {
+            ConditionalWriteError::InternalError(anyhow!(
+                "invalid fence version: expected 8 bytes, got {}",
+                fence.version.0.len()
+            ))
+        })?;
+        let Some((new_version, condition_expr, condition_val)) = write_condition(expected_version)
+        else {
+            return Ok(None);
+        };
+        let check = ConditionCheck::builder()
+            .table_name(&self.table_name)
+            .key(SPACE_ID_COLUMN, AttributeValue::S(space_id.to_owned()))
+            .key(ADDRESS_COLUMN, AttributeValue::N(FENCE_SORT_KEY.to_owned()))
+            .condition_expression("#ver = :ver")
+            .expression_attribute_names("#ver", VER_COLUMN)
+            .expression_attribute_values(":ver", AttributeValue::N(fence_version.to_string()))
+            .build()
+            .map_err(|error| ConditionalWriteError::InternalError(error.into()))?;
+        let mut put = Put::builder()
+            .table_name(&self.table_name)
+            .item(SPACE_ID_COLUMN, AttributeValue::S(space_id.to_owned()))
+            .item(ADDRESS_COLUMN, AttributeValue::N(address.to_string()))
+            .item(VER_COLUMN, AttributeValue::N(new_version.to_string()))
+            .item(VAL_COLUMN, AttributeValue::B(Blob::new(value)))
+            .condition_expression(condition_expr)
+            .expression_attribute_names("#ver", VER_COLUMN);
+        if let Some(ver_str) = condition_val {
+            put = put.expression_attribute_values(":expected_ver", AttributeValue::N(ver_str));
+        }
+        let put = put
+            .build()
+            .map_err(|error| ConditionalWriteError::InternalError(error.into()))?;
+        let result = self
+            .client
+            .transact_write_items()
+            .transact_items(TransactWriteItem::builder().condition_check(check).build())
+            .transact_items(TransactWriteItem::builder().put(put).build())
+            .send()
+            .await;
+        match result {
+            Ok(_) => Ok(Some(version_from_u64(new_version))),
+            Err(error) => {
+                let error = error.into_service_error();
+                if cancelled_with(&error, "ConditionalCheckFailed") {
+                    return Ok(None);
+                }
+                if cancelled_with(&error, "TransactionConflict") {
+                    return Err(ConditionalWriteError::TransactionConflict(error.into()));
+                }
+                Err(ConditionalWriteError::BackendUnavailable(error.into()))
+            }
+        }
+    }
+}
+
+/// The version a write with `expected_version` stores, its condition
+/// expression, and the `:expected_ver` value that expression checks. `None` if
+/// `expected_version` is not a valid version.
+fn write_condition(
+    expected_version: Option<Version>,
+) -> Option<(u64, &'static str, Option<String>)> {
+    let Some(expected) = expected_version else {
+        return Some((0, "attribute_not_exists(#ver)", None));
+    };
+    let current = try_version_to_u64(&expected)?;
+    Some((
+        current + 1,
+        "#ver = :expected_ver",
+        Some(current.to_string()),
+    ))
+}
+
+/// Whether DynamoDB cancelled the transaction for `code`.
+fn cancelled_with(error: &TransactWriteItemsError, code: &str) -> bool {
+    matches!(
+        error,
+        TransactWriteItemsError::TransactionCanceledException(cancelled)
+            if cancelled.cancellation_reasons().iter().any(|reason| reason.code() == Some(code))
+    )
 }
 
 #[cfg(test)]

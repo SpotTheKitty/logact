@@ -9,10 +9,14 @@
 mod defs {
     //! Test scenarios for ConditionalWriteSpace implementations
 
+    use std::time::Duration;
+
     use agentbus_api::ConditionalWriteSpace;
+    use agentbus_api::FencedConditionalWriteSpace;
     use agentbus_api::TailableSpace;
     use agentbus_api::Version;
     use agentbus_api::VersionedValue;
+    use agentbus_api::WriteFence;
     use agentbus_api::environment::Environment;
     use anyhow::Result;
     use bytes::Bytes;
@@ -20,6 +24,7 @@ mod defs {
     use rand::RngExt as _;
 
     use crate::conditional_write_space::fixtures::ConditionalWriteSpaceTestFixture;
+    use crate::simulator::Simulator;
 
     const DEFAULT_SPACE: &str = "default";
     const DEFAULT_ADDRESS: u64 = 0;
@@ -576,6 +581,332 @@ mod defs {
         let tail = client.tail(DEFAULT_SPACE, window_size).await?;
         assert_eq!(tail, contiguous_tail);
 
+        Ok(())
+    }
+
+    const FENCED_ADDRESS: u64 = 0;
+
+    async fn write_fence<C: FencedConditionalWriteSpace>(
+        client: &mut C,
+        space_id: &str,
+        expected_version: Option<Version>,
+        value: &'static str,
+    ) -> Result<WriteFence> {
+        let fence = client
+            .write_fence(space_id, expected_version, Bytes::from(value))
+            .await?
+            .expect("fence write should succeed");
+        assert_eq!(
+            fence.value,
+            Bytes::from(value),
+            "should return the written value"
+        );
+        Ok(fence)
+    }
+
+    async fn write_fenced_at<C: FencedConditionalWriteSpace>(
+        client: &mut C,
+        fence: &WriteFence,
+        expected_version: Option<Version>,
+        value: &'static str,
+    ) -> Result<Option<Version>> {
+        Ok(client
+            .write_fenced(
+                DEFAULT_SPACE,
+                FENCED_ADDRESS,
+                expected_version,
+                Bytes::from(value),
+                fence.clone(),
+            )
+            .await?)
+    }
+
+    /// The fence slot is a conditional register beside the space's addresses:
+    /// it is invisible to `read` and `tail`, and fenced data looks like data
+    /// written by `write`.
+    #[scenario]
+    pub async fn run_test_fence_slot_is_separate_from_addresses<F>(fixture: &F) -> Result<()>
+    where
+        F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace>,
+    {
+        let mut client = fixture.create_impl();
+        assert_eq!(client.read_fence(DEFAULT_SPACE).await?, None);
+        let fence = write_fence(&mut client, DEFAULT_SPACE, None, "lease-a").await?;
+        assert_eq!(
+            client
+                .write_fence(DEFAULT_SPACE, None, Bytes::from("lease-b"))
+                .await?,
+            None,
+            "an occupied fence slot must reject an insert"
+        );
+        assert_eq!(client.read_fence(DEFAULT_SPACE).await?, Some(fence.clone()));
+        assert_eq!(client.read(DEFAULT_SPACE, 0).await?, None);
+        assert_eq!(
+            client.tail(DEFAULT_SPACE, 1).await?,
+            0,
+            "the fence slot must not count as an address"
+        );
+
+        write_fenced_at(&mut client, &fence, None, "data")
+            .await?
+            .expect("a matching fence should allow the insert");
+        client
+            .write(DEFAULT_SPACE, 1, None, Bytes::from("plain"))
+            .await?
+            .expect("plain writes share the space");
+        assert_eq!(client.tail(DEFAULT_SPACE, 2).await?, 2);
+        for (address, value) in [(0, "data"), (1, "plain")] {
+            assert_eq!(
+                client
+                    .read(DEFAULT_SPACE, address)
+                    .await?
+                    .map(|entry| entry.value),
+                Some(Bytes::from(value))
+            );
+        }
+        let replaced = write_fence(
+            &mut client,
+            DEFAULT_SPACE,
+            Some(fence.version.clone()),
+            "lease-b",
+        )
+        .await?;
+        assert_eq!(client.read_fence(DEFAULT_SPACE).await?, Some(replaced));
+        assert_eq!(
+            client
+                .read(DEFAULT_SPACE, 0)
+                .await?
+                .map(|entry| entry.value),
+            Some(Bytes::from("data")),
+            "replacing the fence must not touch addresses"
+        );
+        Ok(())
+    }
+
+    /// Replacing the fence with a superseded version fails and leaves the slot
+    /// unchanged, so a holder that read an old fence cannot take it over.
+    #[scenario]
+    pub async fn run_test_write_fence_rejects_stale_version<F>(fixture: &F) -> Result<()>
+    where
+        F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace>,
+    {
+        let mut client = fixture.create_impl();
+        let stale = write_fence(&mut client, DEFAULT_SPACE, None, "lease-a").await?;
+        let current = write_fence(
+            &mut client,
+            DEFAULT_SPACE,
+            Some(stale.version.clone()),
+            "lease-b",
+        )
+        .await?;
+
+        assert_eq!(
+            client
+                .write_fence(DEFAULT_SPACE, Some(stale.version), Bytes::from("lease-c"))
+                .await?,
+            None,
+            "a superseded fence version must reject the replace"
+        );
+        assert_eq!(
+            client.read_fence(DEFAULT_SPACE).await?,
+            Some(current),
+            "a rejected replace must not change the fence"
+        );
+        Ok(())
+    }
+
+    /// A fenced insert succeeds at an empty address while the fence is at the
+    /// expected version, and returns the stored version.
+    #[scenario]
+    pub async fn run_test_write_fenced_inserts_while_fence_matches<F>(fixture: &F) -> Result<()>
+    where
+        F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace>,
+    {
+        let mut client = fixture.create_impl();
+        let fence = write_fence(&mut client, DEFAULT_SPACE, None, "lease-a").await?;
+
+        let version = write_fenced_at(&mut client, &fence, None, "data").await?;
+
+        let entry = client
+            .read(DEFAULT_SPACE, FENCED_ADDRESS)
+            .await?
+            .expect("a matching fence should allow the insert");
+        assert_eq!(entry.value, Bytes::from("data"));
+        assert_eq!(
+            version,
+            Some(entry.version),
+            "should return the stored version"
+        );
+        assert_eq!(
+            client.read_fence(DEFAULT_SPACE).await?,
+            Some(fence),
+            "a fenced insert must not change the fence"
+        );
+        Ok(())
+    }
+
+    /// A fenced insert fails without side effects when the fence's version
+    /// differs from the expected one. Rewriting the fence with the same value
+    /// still changes its version, so an old holder stays fenced out.
+    #[scenario]
+    pub async fn run_test_write_fenced_rejects_stale_fence<F>(fixture: &F) -> Result<()>
+    where
+        F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace>,
+    {
+        let mut client = fixture.create_impl();
+        let stale = write_fence(&mut client, DEFAULT_SPACE, None, "lease-a").await?;
+        let current = write_fence(
+            &mut client,
+            DEFAULT_SPACE,
+            Some(stale.version.clone()),
+            "lease-a",
+        )
+        .await?;
+
+        assert_eq!(
+            write_fenced_at(&mut client, &stale, None, "stale-version").await?,
+            None,
+            "a superseded fence version must reject the insert"
+        );
+
+        assert_eq!(client.read(DEFAULT_SPACE, FENCED_ADDRESS).await?, None);
+        assert_eq!(
+            client.read_fence(DEFAULT_SPACE).await?,
+            Some(current.clone()),
+            "rejected inserts must not change the fence"
+        );
+        assert!(
+            write_fenced_at(&mut client, &current, None, "current")
+                .await?
+                .is_some(),
+            "the current fence should still allow the insert"
+        );
+        Ok(())
+    }
+
+    /// A fenced insert never overwrites an occupied address, even with a
+    /// matching fence.
+    #[scenario]
+    pub async fn run_test_write_fenced_rejects_occupied_address<F>(fixture: &F) -> Result<()>
+    where
+        F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace>,
+    {
+        let mut client = fixture.create_impl();
+        let fence = write_fence(&mut client, DEFAULT_SPACE, None, "lease-a").await?;
+        let existing = client
+            .write(DEFAULT_SPACE, FENCED_ADDRESS, None, Bytes::from("existing"))
+            .await?
+            .expect("first write should succeed");
+
+        assert_eq!(
+            write_fenced_at(&mut client, &fence, None, "replacement").await?,
+            None
+        );
+        assert_eq!(
+            client.read(DEFAULT_SPACE, FENCED_ADDRESS).await?,
+            Some(VersionedValue {
+                version: existing,
+                value: Bytes::from("existing"),
+            }),
+            "a rejected insert must not change the occupied address"
+        );
+        Ok(())
+    }
+
+    /// A fenced write with an expected version replaces the address only while
+    /// both the address and the fence are at their expected versions.
+    #[scenario]
+    pub async fn run_test_write_fenced_compares_address_version<F>(fixture: &F) -> Result<()>
+    where
+        F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace>,
+    {
+        let mut client = fixture.create_impl();
+        let lease_a = write_fence(&mut client, DEFAULT_SPACE, None, "lease-a").await?;
+        let first = write_fenced_at(&mut client, &lease_a, None, "first")
+            .await?
+            .expect("insert should succeed");
+        let second = write_fenced_at(&mut client, &lease_a, Some(first.clone()), "second")
+            .await?
+            .expect("a matching address version should allow the replace");
+        assert_eq!(
+            write_fenced_at(&mut client, &lease_a, Some(first), "stale-address").await?,
+            None,
+            "a superseded address version must reject the replace"
+        );
+
+        let lease_b = write_fence(
+            &mut client,
+            DEFAULT_SPACE,
+            Some(lease_a.version.clone()),
+            "lease-b",
+        )
+        .await?;
+        assert_eq!(
+            write_fenced_at(&mut client, &lease_a, Some(second.clone()), "stale-fence").await?,
+            None,
+            "a superseded fence must reject the replace"
+        );
+        let third = write_fenced_at(&mut client, &lease_b, Some(second), "third")
+            .await?
+            .expect("the current fence should allow the replace");
+        assert_eq!(
+            client.read(DEFAULT_SPACE, FENCED_ADDRESS).await?,
+            Some(VersionedValue {
+                version: third,
+                value: Bytes::from("third"),
+            })
+        );
+        Ok(())
+    }
+
+    /// The fence slot expires a TTL after it was written, like any entry, even
+    /// while a writer is using it, and then rejects that writer's fenced writes.
+    #[scenario(sim_only, ttl_ms = 100)]
+    pub async fn run_test_fence_expires_while_in_use<F>(fixture: &F) -> Result<()>
+    where
+        F: ConditionalWriteSpaceTestFixture<Env = Simulator, Impl: FencedConditionalWriteSpace>,
+    {
+        let env = fixture.get_env();
+        let mut client = fixture.create_impl();
+        let fence = write_fence(&mut client, DEFAULT_SPACE, None, "lease-a").await?;
+        env.sleep(Duration::from_millis(60)).await;
+        client
+            .write_fenced(DEFAULT_SPACE, 0, None, Bytes::from("data"), fence.clone())
+            .await?
+            .expect("a fenced write within the TTL should find the fence live");
+
+        env.sleep(Duration::from_millis(60)).await;
+        assert_eq!(
+            client.read_fence(DEFAULT_SPACE).await?,
+            None,
+            "the fence should expire a TTL after it was written, despite the fenced write"
+        );
+        assert_eq!(
+            client
+                .write_fenced(DEFAULT_SPACE, 1, None, Bytes::from("data"), fence)
+                .await?,
+            None,
+            "an expired fence must reject the write"
+        );
+        Ok(())
+    }
+
+    /// A fenced insert fails when the target space has no fence, even if another
+    /// space holds an identical fence.
+    #[scenario]
+    pub async fn run_test_write_fenced_rejects_missing_fence<F>(fixture: &F) -> Result<()>
+    where
+        F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace>,
+    {
+        let mut client = fixture.create_impl();
+        let elsewhere = write_fence(&mut client, "other", None, "lease-a").await?;
+
+        assert_eq!(
+            write_fenced_at(&mut client, &elsewhere, None, "data").await?,
+            None
+        );
+        assert_eq!(client.read(DEFAULT_SPACE, FENCED_ADDRESS).await?, None);
+        assert_eq!(client.read_fence(DEFAULT_SPACE).await?, None);
         Ok(())
     }
 }

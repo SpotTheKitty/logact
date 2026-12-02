@@ -67,3 +67,57 @@ pub trait ConditionalWriteSpace: TailableSpace {
         address: u64,
     ) -> impl std::future::Future<Output = ConditionalWriteResult<Option<VersionedValue>>>;
 }
+
+/// A space's fence slot as read or written. `write_fenced` checks only
+/// `version`; `value` is what the slot held at that version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteFence {
+    pub version: Version,
+    pub value: Bytes,
+}
+
+/// Conditional writes that atomically validate a leadership fence.
+///
+/// Each space has one fence slot stored beside its addresses, on the same shard
+/// or partition. The slot is invisible to `read`, `write` and `tail`, and data
+/// written by `write_fenced` is indistinguishable from data written by `write`,
+/// so fenced writers share spaces with plain readers and writers.
+///
+/// A slot's versions never repeat, even after storage expires the slot, so a
+/// version identifies one write of the fence. Where storage expires entries,
+/// the slot expires like any other entry, a TTL after the fence was written,
+/// even while writers are using it. Fenced writes after that are rejected
+/// until a writer writes the fence again.
+///
+/// Reading the fence and then calling `write` is insufficient: leadership can
+/// change between those two operations. Implementations must check the fence
+/// and write the data in a single atomic operation.
+pub trait FencedConditionalWriteSpace: ConditionalWriteSpace {
+    /// Read the space's fence slot.
+    fn read_fence(
+        &self,
+        space_id: &str,
+    ) -> impl std::future::Future<Output = ConditionalWriteResult<Option<WriteFence>>>;
+
+    /// Conditionally write the space's fence slot, with the semantics of
+    /// [`ConditionalWriteSpace::write`]. Returns the new fence for
+    /// `write_fenced`.
+    fn write_fence(
+        &mut self,
+        space_id: &str,
+        expected_version: Option<Version>,
+        value: Bytes,
+    ) -> impl std::future::Future<Output = ConditionalWriteResult<Option<WriteFence>>>;
+
+    /// [`ConditionalWriteSpace::write`], but only while the fence slot is still
+    /// at `fence.version`. Returns `None` if either check fails, without
+    /// changing the address or the slot.
+    fn write_fenced(
+        &mut self,
+        space_id: &str,
+        address: u64,
+        expected_version: Option<Version>,
+        value: Bytes,
+        fence: WriteFence,
+    ) -> impl std::future::Future<Output = ConditionalWriteResult<Option<Version>>>;
+}

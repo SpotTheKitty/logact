@@ -8,11 +8,13 @@
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
+use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::TailError;
 use agentbus_api::TailResult;
 use agentbus_api::TailableSpace;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
+use agentbus_api::WriteFence;
 use anyhow::Error as AnyhowError;
 use anyhow::anyhow;
 use bytes::Bytes;
@@ -52,6 +54,14 @@ impl SqliteConditionalWriteSpace {
             ) WITHOUT ROWID",
             [],
         )?;
+        db.execute_blocking(
+            "CREATE TABLE IF NOT EXISTS conditional_write_fence (
+                space_id TEXT    NOT NULL PRIMARY KEY,
+                version  INTEGER NOT NULL,
+                val      BLOB    NOT NULL
+            ) WITHOUT ROWID",
+            [],
+        )?;
 
         Ok(Self { db: db.clone() })
     }
@@ -72,9 +82,14 @@ fn version_from_u64(n: u64) -> Version {
     Version(Bytes::copy_from_slice(&n.to_be_bytes()))
 }
 
-fn try_version_to_u64(v: &Version) -> Option<u64> {
-    let bytes: [u8; 8] = v.0[..].try_into().ok()?;
-    Some(u64::from_be_bytes(bytes))
+fn version_to_u64(v: &Version) -> ConditionalWriteResult<u64> {
+    let bytes: [u8; 8] = v.0[..].try_into().map_err(|_| {
+        ConditionalWriteError::InternalError(anyhow!(
+            "invalid version: expected 8 bytes, got {}",
+            v.0.len()
+        ))
+    })?;
+    Ok(u64::from_be_bytes(bytes))
 }
 
 fn write_error(error: AnyhowError) -> ConditionalWriteError {
@@ -143,15 +158,7 @@ impl ConditionalWriteSpace for SqliteConditionalWriteSpace {
                 (rows_changed, 0)
             }
             Some(v) => {
-                let current = match try_version_to_u64(&v) {
-                    Some(n) => n,
-                    None => {
-                        return Err(ConditionalWriteError::InternalError(anyhow!(
-                            "invalid version: expected 8 bytes, got {}",
-                            v.0.len()
-                        )));
-                    }
-                };
+                let current = version_to_u64(&v)?;
                 let new_version = current + 1;
                 // CAS update — only update if the current version matches.
                 let rows_changed = self
@@ -205,6 +212,123 @@ impl ConditionalWriteSpace for SqliteConditionalWriteSpace {
             .map_err(ConditionalWriteError::BackendUnavailable)?;
 
         Ok(rows.into_iter().next())
+    }
+}
+
+impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
+    async fn read_fence(&self, space_id: &str) -> ConditionalWriteResult<Option<WriteFence>> {
+        let rows: Vec<WriteFence> = self
+            .db
+            .query_rows(
+                "SELECT version, val FROM conditional_write_fence WHERE space_id = ?1",
+                (space_id.to_owned(),),
+                |row| {
+                    let version: i64 = row.get(0)?;
+                    let val: Vec<u8> = row.get(1)?;
+                    Ok(WriteFence {
+                        version: version_from_u64(version as u64),
+                        value: Bytes::from(val),
+                    })
+                },
+            )
+            .await
+            .map_err(ConditionalWriteError::BackendUnavailable)?;
+        Ok(rows.into_iter().next())
+    }
+
+    async fn write_fence(
+        &mut self,
+        space_id: &str,
+        expected_version: Option<Version>,
+        value: Bytes,
+    ) -> ConditionalWriteResult<Option<WriteFence>> {
+        let Some(expected) = expected_version else {
+            let changed = self
+                .db
+                .execute(
+                    "INSERT OR IGNORE INTO conditional_write_fence (space_id, version, val)
+                     VALUES (?1, 0, ?2)",
+                    (space_id.to_owned(), SqliteBlob(value.clone())),
+                )
+                .await
+                .map_err(write_error)?;
+            return Ok((changed > 0).then(|| WriteFence {
+                version: version_from_u64(0),
+                value,
+            }));
+        };
+        let current = version_to_u64(&expected)?;
+        let changed = self
+            .db
+            .execute(
+                "UPDATE conditional_write_fence SET version = ?1, val = ?2
+                 WHERE space_id = ?3 AND version = ?4",
+                (
+                    (current + 1) as i64,
+                    SqliteBlob(value.clone()),
+                    space_id.to_owned(),
+                    current as i64,
+                ),
+            )
+            .await
+            .map_err(write_error)?;
+        Ok((changed > 0).then(|| WriteFence {
+            version: version_from_u64(current + 1),
+            value,
+        }))
+    }
+
+    async fn write_fenced(
+        &mut self,
+        space_id: &str,
+        address: u64,
+        expected_version: Option<Version>,
+        value: Bytes,
+        fence: WriteFence,
+    ) -> ConditionalWriteResult<Option<Version>> {
+        let address = to_sqlite_address(address)?;
+        let fence_version = version_to_u64(&fence.version)? as i64;
+        let Some(expected) = expected_version else {
+            let changed = self
+                .db
+                .execute(
+                    "INSERT OR IGNORE INTO conditional_write (space_id, address, version, val)
+                     SELECT ?1, ?2, 0, ?3 WHERE EXISTS (
+                         SELECT 1 FROM conditional_write_fence
+                         WHERE space_id = ?1 AND version = ?4
+                     )",
+                    (
+                        space_id.to_owned(),
+                        address,
+                        SqliteBlob(value),
+                        fence_version,
+                    ),
+                )
+                .await
+                .map_err(write_error)?;
+            return Ok((changed > 0).then(|| version_from_u64(0)));
+        };
+        let current = version_to_u64(&expected)?;
+        let changed = self
+            .db
+            .execute(
+                "UPDATE conditional_write SET version = ?1, val = ?2
+                 WHERE space_id = ?3 AND address = ?4 AND version = ?5 AND EXISTS (
+                     SELECT 1 FROM conditional_write_fence
+                     WHERE space_id = ?3 AND version = ?6
+                 )",
+                (
+                    (current + 1) as i64,
+                    SqliteBlob(value),
+                    space_id.to_owned(),
+                    address,
+                    current as i64,
+                    fence_version,
+                ),
+            )
+            .await
+            .map_err(write_error)?;
+        Ok((changed > 0).then(|| version_from_u64(current + 1)))
     }
 }
 

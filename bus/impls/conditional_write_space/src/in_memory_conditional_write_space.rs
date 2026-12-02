@@ -13,6 +13,7 @@ use std::time::Duration;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::Environment;
+use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::TailError;
 use agentbus_api::TailResult;
 use agentbus_api::TailableSpace;
@@ -21,6 +22,7 @@ use agentbus_api::UnsafeWallTime;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
 use agentbus_api::WallClockTtl;
+use agentbus_api::WriteFence;
 use bytes::Bytes;
 use rand::RngExt as _;
 
@@ -37,6 +39,7 @@ use rand::RngExt as _;
 #[derive(Clone)]
 pub struct InMemoryConditionalWriteSpace {
     state: Rc<RefCell<HashMap<String, HashMap<u64, Entry>>>>,
+    fences: Rc<RefCell<HashMap<String, Entry>>>,
     ttl: Option<WallClockTtl>,
     random_version: Rc<dyn Fn() -> Version>,
 }
@@ -55,10 +58,27 @@ impl Entry {
     }
 }
 
+/// Whether `expected` describes `existing`, counting an expired entry as absent:
+/// `None` matches an absent or expired entry; `Some(v)` matches a live entry at
+/// version `v`.
+fn is_version_match_and_alive(
+    existing: Option<&Entry>,
+    check: Option<TtlCheck>,
+    expected: Option<&Version>,
+) -> bool {
+    let existing = existing.filter(|entry| entry.is_live(check));
+    match (expected, existing) {
+        (None, None) => true,
+        (Some(expected), Some(actual)) => *expected == actual.value.version,
+        _ => false,
+    }
+}
+
 impl InMemoryConditionalWriteSpace {
     pub fn new<E: Environment + 'static>(environment: Rc<E>) -> Self {
         Self {
             state: Rc::new(RefCell::new(HashMap::new())),
+            fences: Rc::new(RefCell::new(HashMap::new())),
             ttl: None,
             random_version: Rc::new(move || {
                 let version: u64 = environment.with_rng(|rng| rng.random());
@@ -77,6 +97,16 @@ impl InMemoryConditionalWriteSpace {
 
     fn check(&self) -> Option<TtlCheck> {
         self.ttl.as_ref().map(WallClockTtl::check)
+    }
+
+    fn new_entry(&self, value: Bytes, check: Option<TtlCheck>) -> Entry {
+        Entry {
+            value: VersionedValue {
+                version: (self.random_version)(),
+                value,
+            },
+            written_at: check.map(|check| check.now()),
+        }
     }
 }
 
@@ -119,30 +149,13 @@ impl ConditionalWriteSpace for InMemoryConditionalWriteSpace {
         let check = self.check();
         let mut state = self.state.borrow_mut();
         let space = state.entry(space_id.to_string()).or_default();
-        let existing = space
-            .get(&address)
-            .filter(|entry| entry.is_live(check))
-            .map(|entry| &entry.value);
-
-        match (&expected_version, existing) {
-            (None, None) => {}
-            (Some(expected), Some(actual)) if *expected == actual.version => {}
-            _ => return Ok(None),
+        if !is_version_match_and_alive(space.get(&address), check, expected_version.as_ref()) {
+            return Ok(None);
         }
-
-        let next_version = (self.random_version)();
-
-        space.insert(
-            address,
-            Entry {
-                value: VersionedValue {
-                    version: next_version.clone(),
-                    value,
-                },
-                written_at: check.map(|check| check.now()),
-            },
-        );
-        Ok(Some(next_version))
+        let entry = self.new_entry(value, check);
+        let version = entry.value.version.clone();
+        space.insert(address, entry);
+        Ok(Some(version))
     }
 
     async fn read(
@@ -158,5 +171,68 @@ impl ConditionalWriteSpace for InMemoryConditionalWriteSpace {
             .and_then(|space| space.get(&address))
             .filter(|entry| entry.is_live(check))
             .map(|entry| entry.value.clone()))
+    }
+}
+
+impl FencedConditionalWriteSpace for InMemoryConditionalWriteSpace {
+    async fn read_fence(&self, space_id: &str) -> ConditionalWriteResult<Option<WriteFence>> {
+        let check = self.check();
+        Ok(self
+            .fences
+            .borrow()
+            .get(space_id)
+            .filter(|entry| entry.is_live(check))
+            .map(|entry| WriteFence {
+                version: entry.value.version.clone(),
+                value: entry.value.value.clone(),
+            }))
+    }
+
+    async fn write_fence(
+        &mut self,
+        space_id: &str,
+        expected_version: Option<Version>,
+        value: Bytes,
+    ) -> ConditionalWriteResult<Option<WriteFence>> {
+        let check = self.check();
+        let mut fences = self.fences.borrow_mut();
+        if !is_version_match_and_alive(fences.get(space_id), check, expected_version.as_ref()) {
+            return Ok(None);
+        }
+        let entry = self.new_entry(value, check);
+        let fence = WriteFence {
+            version: entry.value.version.clone(),
+            value: entry.value.value.clone(),
+        };
+        fences.insert(space_id.to_owned(), entry);
+        Ok(Some(fence))
+    }
+
+    async fn write_fenced(
+        &mut self,
+        space_id: &str,
+        address: u64,
+        expected_version: Option<Version>,
+        value: Bytes,
+        fence: WriteFence,
+    ) -> ConditionalWriteResult<Option<Version>> {
+        let check = self.check();
+        let holds_fence = self
+            .fences
+            .borrow()
+            .get(space_id)
+            .is_some_and(|entry| entry.is_live(check) && entry.value.version == fence.version);
+        if !holds_fence {
+            return Ok(None);
+        }
+        let mut state = self.state.borrow_mut();
+        let space = state.entry(space_id.to_owned()).or_default();
+        if !is_version_match_and_alive(space.get(&address), check, expected_version.as_ref()) {
+            return Ok(None);
+        }
+        let entry = self.new_entry(value, check);
+        let version = entry.value.version.clone();
+        space.insert(address, entry);
+        Ok(Some(version))
     }
 }
