@@ -60,6 +60,9 @@ pub enum PrepareError {
 
     #[error("USER env var not set")]
     UserUnset,
+
+    #[error("sandcastle identity bundle held only a numeric FBID, no username")]
+    SandcastleIdentityBundleNumericId,
 }
 
 /// Failure while processing a hook invocation.
@@ -139,13 +142,8 @@ pub(crate) enum DispatchOutcome {
 /// Hard cap on the stdin read; past this we fail open rather than hang the turn.
 const STDIN_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Parse a hook payload that the caller read with [`read_hook_payload`].
-pub(crate) fn prepare(body: String) -> Result<PreparedHook, PrepareError> {
-    let user_name = std::env::var("USER").map_err(|_| PrepareError::UserUnset)?;
-    prepare_body(&user_name, body)
-}
-
-fn prepare_body(user_name: &str, body: String) -> Result<PreparedHook, PrepareError> {
+/// Parse a hook payload with a caller-specified attribution identity.
+pub(crate) fn prepare_body(user_name: &str, body: String) -> Result<PreparedHook, PrepareError> {
     let input: HookInput = serde_json::from_str(&body).map_err(|error| {
         PrepareError::Input(anyhow::Error::new(error).context("invalid stdin JSON"))
     })?;

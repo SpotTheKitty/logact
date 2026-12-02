@@ -79,7 +79,6 @@ struct HookSpecificOutput {
     permission_decision_reason: String,
 }
 
-/// Run one Codex hook invocation.
 pub async fn run<C: CommitSvc + ?Sized>(
     commit_client: &C,
     args: HookArgs,
@@ -87,8 +86,32 @@ pub async fn run<C: CommitSvc + ?Sized>(
     agent_id_prefix: &str,
     enforced: bool,
 ) -> Result<(), HookRunError> {
+    let user_name = std::env::var("USER").map_err(|_| hooks::PrepareError::UserUnset)?;
+    run_with_owner(
+        commit_client,
+        args,
+        body,
+        agent_id_prefix,
+        enforced,
+        user_name,
+    )
+    .await
+}
+
+/// Run one Codex hook invocation attributing to the caller-specified owner.
+pub async fn run_with_owner<C: CommitSvc + ?Sized>(
+    commit_client: &C,
+    args: HookArgs,
+    body: String,
+    agent_id_prefix: &str,
+    enforced: bool,
+    user_name: String,
+) -> Result<(), HookRunError> {
+    if user_name.trim().is_empty() {
+        return Err(hooks::HookRunError::Prepare(hooks::PrepareError::UserUnset));
+    }
     let hook_event = args.event_kind();
-    let prepared = hooks::prepare(body)?;
+    let prepared = hooks::prepare_body(&user_name, body)?;
     let outcome = hooks::dispatch(
         commit_client,
         hook_event,
