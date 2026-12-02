@@ -41,6 +41,8 @@ pub struct FeatureFlags {
     /// on a bus only once every server of that bus runs
     /// `enable_wobusv2_simple_bigtailwindow`.
     pub enable_wobusv2_windowed: bool,
+    /// Write write-once buses through `FencedWriteOnceSpace`.
+    pub enable_fenced_write_once_space: bool,
 }
 
 impl Default for FeatureFlags {
@@ -56,6 +58,7 @@ impl Default for FeatureFlags {
             enable_eligibility_under_channel: false,
             enable_wobusv2_simple_bigtailwindow: false,
             enable_wobusv2_windowed: false,
+            enable_fenced_write_once_space: false,
         }
     }
 }

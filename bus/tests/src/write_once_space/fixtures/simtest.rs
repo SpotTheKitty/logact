@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use agentbus_api::WriteOnceSpace;
+use agentbus_conditional_write_space::FlaggedWriteOnceSpace;
 use agentbus_writeonce::CachingWriteOnceSpace;
 use agentbus_writeonce::ChanneledWriteOnceSpace;
 use agentbus_writeonce::InMemoryWriteOnceSpace;
@@ -159,7 +160,12 @@ pub struct SpaceProductionShape {
 impl ConformanceFixture for SpaceProductionShape {
     type Env = Simulator;
     type Impl = CachingWriteOnceSpace<
-        <WriteOnceAdapterFixture<InMemoryConditionalWriteSpaceFixture> as ConformanceFixture>::Impl,
+        RetryingWriteOnceSpace<
+            FlaggedWriteOnceSpace<
+                <InMemoryConditionalWriteSpaceFixture as ConformanceFixture>::Impl,
+            >,
+            Simulator,
+        >,
     >;
 
     fn get_env(&self) -> Rc<Self::Env> {
@@ -167,7 +173,13 @@ impl ConformanceFixture for SpaceProductionShape {
     }
 
     fn create_impl(&self) -> Self::Impl {
-        let space = CachingWriteOnceSpace::new(self.inner.create_impl(), 1024, 1024 * 1024);
+        let env = self.inner.get_env();
+        let space = RetryingWriteOnceSpace::new(
+            FlaggedWriteOnceSpace::from_feature_flags(self.inner.inner.create_impl(), env.clone()),
+            env,
+            self.inner.retry,
+        );
+        let space = CachingWriteOnceSpace::new(space, 1024, 1024 * 1024);
         match self.ttl {
             Some(ttl) => space.with_write_ttl(self.inner.get_env(), ttl),
             None => space,

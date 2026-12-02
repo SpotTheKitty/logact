@@ -12,7 +12,7 @@ use std::time::Duration;
 use agentbus_api::RequestGate;
 use agentbus_api::WriteOnceSpace;
 use agentbus_api::environment::Environment;
-use agentbus_conditional_write_space::WriteOnceSpaceAdapter;
+use agentbus_conditional_write_space::FlaggedWriteOnceSpace;
 use agentbus_core::AgentBus;
 use agentbus_core::AgentBusMetrics;
 use agentbus_core::AgentbusLogger;
@@ -115,7 +115,10 @@ impl CoreAgentBusFactory {
             }
             ParsedBackend::Sqlite(path) => {
                 let db = SqliteDb::open(Path::new(&path))?;
-                let space = WriteOnceSpaceAdapter::new(SqliteConditionalWriteSpace::new(&db)?);
+                let space = FlaggedWriteOnceSpace::from_feature_flags(
+                    SqliteConditionalWriteSpace::new(&db)?,
+                    env.clone(),
+                );
                 let space = ObservableWriteOnceSpace::new(
                     space,
                     make_metrics()?,
@@ -404,6 +407,47 @@ mod tests {
                         "stage {earlier} should read every earlier stage's append"
                     );
                     bus.append(append()).await.unwrap();
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn fenced_and_plain_write_once_spaces_share_a_bus() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("bus.db").display().to_string();
+                let fences = || async {
+                    SqliteDb::open(Path::new(&path))
+                        .unwrap()
+                        .query_rows("SELECT COUNT(*) FROM conditional_write_fence", (), |row| {
+                            row.get::<_, i64>(0)
+                        })
+                        .await
+                        .unwrap()
+                };
+                for (earlier, (enable_fenced_write_once_space, expected_fences)) in
+                    [(false, 0), (true, 1), (false, 1)].into_iter().enumerate()
+                {
+                    let env = Rc::new(RealEnvironment::with_feature_flags(FeatureFlags {
+                        enable_fenced_write_once_space,
+                        ..Default::default()
+                    }));
+                    let bus = factory(&Rc::default())
+                        .build_on(env, ParsedBackend::Sqlite(path.clone()))
+                        .unwrap();
+                    assert_eq!(
+                        bus.poll(poll()).await.unwrap().entries.len(),
+                        earlier,
+                        "stage {earlier} should read every earlier stage's append"
+                    );
+                    bus.append(append()).await.unwrap();
+                    assert_eq!(
+                        fences().await,
+                        vec![expected_fences],
+                        "only the fenced stage should store a fence"
+                    );
                 }
             })
             .await;
