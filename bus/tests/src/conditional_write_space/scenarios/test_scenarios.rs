@@ -13,6 +13,7 @@ mod defs {
 
     use agentbus_api::ConditionalWriteSpace;
     use agentbus_api::FencedConditionalWriteSpace;
+    use agentbus_api::FencedWriteOutcome;
     use agentbus_api::TailableSpace;
     use agentbus_api::Version;
     use agentbus_api::VersionedValue;
@@ -609,7 +610,7 @@ mod defs {
         fence: &WriteFence,
         expected_version: Option<Version>,
         value: &'static str,
-    ) -> Result<Option<Version>> {
+    ) -> Result<FencedWriteOutcome> {
         Ok(client
             .write_fenced(
                 DEFAULT_SPACE,
@@ -647,9 +648,13 @@ mod defs {
             "the fence slot must not count as an address"
         );
 
-        write_fenced_at(&mut client, &fence, None, "data")
-            .await?
-            .expect("a matching fence should allow the insert");
+        assert!(
+            matches!(
+                write_fenced_at(&mut client, &fence, None, "data").await?,
+                FencedWriteOutcome::Written(_)
+            ),
+            "a matching fence should allow the insert"
+        );
         client
             .write(DEFAULT_SPACE, 1, None, Bytes::from("plain"))
             .await?
@@ -734,7 +739,7 @@ mod defs {
         assert_eq!(entry.value, Bytes::from("data"));
         assert_eq!(
             version,
-            Some(entry.version),
+            FencedWriteOutcome::Written(entry.version),
             "should return the stored version"
         );
         assert_eq!(
@@ -765,7 +770,7 @@ mod defs {
 
         assert_eq!(
             write_fenced_at(&mut client, &stale, None, "stale-version").await?,
-            None,
+            FencedWriteOutcome::FenceMismatch,
             "a superseded fence version must reject the insert"
         );
 
@@ -776,9 +781,10 @@ mod defs {
             "rejected inserts must not change the fence"
         );
         assert!(
-            write_fenced_at(&mut client, &current, None, "current")
-                .await?
-                .is_some(),
+            matches!(
+                write_fenced_at(&mut client, &current, None, "current").await?,
+                FencedWriteOutcome::Written(_)
+            ),
             "the current fence should still allow the insert"
         );
         Ok(())
@@ -800,7 +806,7 @@ mod defs {
 
         assert_eq!(
             write_fenced_at(&mut client, &fence, None, "replacement").await?,
-            None
+            FencedWriteOutcome::AddressConflict
         );
         assert_eq!(
             client.read(DEFAULT_SPACE, FENCED_ADDRESS).await?,
@@ -822,15 +828,19 @@ mod defs {
     {
         let mut client = fixture.create_impl();
         let lease_a = write_fence(&mut client, DEFAULT_SPACE, None, "lease-a").await?;
-        let first = write_fenced_at(&mut client, &lease_a, None, "first")
-            .await?
-            .expect("insert should succeed");
-        let second = write_fenced_at(&mut client, &lease_a, Some(first.clone()), "second")
-            .await?
-            .expect("a matching address version should allow the replace");
+        let FencedWriteOutcome::Written(first) =
+            write_fenced_at(&mut client, &lease_a, None, "first").await?
+        else {
+            panic!("insert should succeed");
+        };
+        let FencedWriteOutcome::Written(second) =
+            write_fenced_at(&mut client, &lease_a, Some(first.clone()), "second").await?
+        else {
+            panic!("a matching address version should allow the replace");
+        };
         assert_eq!(
-            write_fenced_at(&mut client, &lease_a, Some(first), "stale-address").await?,
-            None,
+            write_fenced_at(&mut client, &lease_a, Some(first.clone()), "stale-address").await?,
+            FencedWriteOutcome::AddressConflict,
             "a superseded address version must reject the replace"
         );
 
@@ -843,12 +853,19 @@ mod defs {
         .await?;
         assert_eq!(
             write_fenced_at(&mut client, &lease_a, Some(second.clone()), "stale-fence").await?,
-            None,
+            FencedWriteOutcome::FenceMismatch,
             "a superseded fence must reject the replace"
         );
-        let third = write_fenced_at(&mut client, &lease_b, Some(second), "third")
-            .await?
-            .expect("the current fence should allow the replace");
+        assert_eq!(
+            write_fenced_at(&mut client, &lease_a, Some(first), "stale-both").await?,
+            FencedWriteOutcome::FenceMismatch,
+            "a stale fence takes precedence over a stale address version"
+        );
+        let FencedWriteOutcome::Written(third) =
+            write_fenced_at(&mut client, &lease_b, Some(second), "third").await?
+        else {
+            panic!("the current fence should allow the replace");
+        };
         assert_eq!(
             client.read(DEFAULT_SPACE, FENCED_ADDRESS).await?,
             Some(VersionedValue {
@@ -870,10 +887,15 @@ mod defs {
         let mut client = fixture.create_impl();
         let fence = write_fence(&mut client, DEFAULT_SPACE, None, "lease-a").await?;
         env.sleep(Duration::from_millis(60)).await;
-        client
-            .write_fenced(DEFAULT_SPACE, 0, None, Bytes::from("data"), fence.clone())
-            .await?
-            .expect("a fenced write within the TTL should find the fence live");
+        assert!(
+            matches!(
+                client
+                    .write_fenced(DEFAULT_SPACE, 0, None, Bytes::from("data"), fence.clone())
+                    .await?,
+                FencedWriteOutcome::Written(_)
+            ),
+            "a fenced write within the TTL should find the fence live"
+        );
 
         env.sleep(Duration::from_millis(60)).await;
         assert_eq!(
@@ -885,7 +907,7 @@ mod defs {
             client
                 .write_fenced(DEFAULT_SPACE, 1, None, Bytes::from("data"), fence)
                 .await?,
-            None,
+            FencedWriteOutcome::FenceMismatch,
             "an expired fence must reject the write"
         );
         Ok(())
@@ -903,7 +925,7 @@ mod defs {
 
         assert_eq!(
             write_fenced_at(&mut client, &elsewhere, None, "data").await?,
-            None
+            FencedWriteOutcome::FenceMismatch
         );
         assert_eq!(client.read(DEFAULT_SPACE, FENCED_ADDRESS).await?, None);
         assert_eq!(client.read_fence(DEFAULT_SPACE).await?, None);

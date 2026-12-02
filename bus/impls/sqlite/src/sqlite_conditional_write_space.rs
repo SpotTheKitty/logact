@@ -9,6 +9,7 @@ use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::FencedConditionalWriteSpace;
+use agentbus_api::FencedWriteOutcome;
 use agentbus_api::TailError;
 use agentbus_api::TailResult;
 use agentbus_api::TailableSpace;
@@ -285,7 +286,7 @@ impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
         expected_version: Option<Version>,
         value: Bytes,
         fence: WriteFence,
-    ) -> ConditionalWriteResult<Option<Version>> {
+    ) -> ConditionalWriteResult<FencedWriteOutcome> {
         let address = to_sqlite_address(address)?;
         let fence_version = version_to_u64(&fence.version)? as i64;
         let Some(expected) = expected_version else {
@@ -306,7 +307,7 @@ impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
                 )
                 .await
                 .map_err(write_error)?;
-            return Ok((changed > 0).then(|| version_from_u64(0)));
+            return self.fenced_outcome(space_id, changed, 0, fence).await;
         };
         let current = version_to_u64(&expected)?;
         let changed = self
@@ -328,7 +329,32 @@ impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
             )
             .await
             .map_err(write_error)?;
-        Ok((changed > 0).then(|| version_from_u64(current + 1)))
+        self.fenced_outcome(space_id, changed, current + 1, fence)
+            .await
+    }
+}
+
+impl SqliteConditionalWriteSpace {
+    /// Turns a fenced statement's count of changed rows into an outcome. SQLite
+    /// can't say which condition stopped the statement, so when nothing
+    /// changed, this reads the fence slot to find out.
+    async fn fenced_outcome(
+        &self,
+        space_id: &str,
+        changed: usize,
+        version: u64,
+        fence: WriteFence,
+    ) -> ConditionalWriteResult<FencedWriteOutcome> {
+        if changed > 0 {
+            return Ok(FencedWriteOutcome::Written(version_from_u64(version)));
+        }
+        Ok(
+            if self.read_fence(space_id).await?.map(|slot| slot.version) == Some(fence.version) {
+                FencedWriteOutcome::AddressConflict
+            } else {
+                FencedWriteOutcome::FenceMismatch
+            },
+        )
     }
 }
 

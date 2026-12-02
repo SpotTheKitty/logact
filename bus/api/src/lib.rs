@@ -42,6 +42,7 @@ pub use conditional_write_space::ConditionalWriteError;
 pub use conditional_write_space::ConditionalWriteResult;
 pub use conditional_write_space::ConditionalWriteSpace;
 pub use conditional_write_space::FencedConditionalWriteSpace;
+pub use conditional_write_space::FencedWriteOutcome;
 pub use conditional_write_space::Version;
 pub use conditional_write_space::VersionedValue;
 pub use conditional_write_space::WriteFence;

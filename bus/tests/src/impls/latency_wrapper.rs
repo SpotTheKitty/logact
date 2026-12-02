@@ -18,6 +18,7 @@ use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::FencedConditionalWriteSpace;
+use agentbus_api::FencedWriteOutcome;
 use agentbus_api::RequestContext;
 use agentbus_api::RequestGate;
 use agentbus_api::TailError;
@@ -205,6 +206,10 @@ impl<T: FencedConditionalWriteSpace + Clone + 'static> FencedConditionalWriteSpa
         .unwrap_or_else(conditional_write_timeout)
     }
 
+    /// Like ZippyDB and SQLite, finds out why the address rejected a write by
+    /// reading the fence slot in a separate request afterwards. If another
+    /// writer replaces the fence in between, the write comes back as
+    /// `FenceMismatch`.
     async fn write_fenced(
         &mut self,
         space_id: &str,
@@ -212,15 +217,33 @@ impl<T: FencedConditionalWriteSpace + Clone + 'static> FencedConditionalWriteSpa
         expected_version: Option<Version>,
         value: Bytes,
         fence: WriteFence,
-    ) -> ConditionalWriteResult<Option<Version>> {
-        let space_id = space_id.to_owned();
-        self.call_mut(async move |mut space| {
-            space
-                .write_fenced(&space_id, address, expected_version, value, fence)
-                .await
-        })
-        .await
-        .unwrap_or_else(conditional_write_timeout)
+    ) -> ConditionalWriteResult<FencedWriteOutcome> {
+        let owned_space_id = space_id.to_owned();
+        let written_fence = fence.clone();
+        let outcome = self
+            .call_mut(async move |mut space| {
+                space
+                    .write_fenced(
+                        &owned_space_id,
+                        address,
+                        expected_version,
+                        value,
+                        written_fence,
+                    )
+                    .await
+            })
+            .await
+            .unwrap_or_else(conditional_write_timeout)?;
+        if outcome != FencedWriteOutcome::AddressConflict {
+            return Ok(outcome);
+        }
+        Ok(
+            if self.read_fence(space_id).await?.map(|slot| slot.version) == Some(fence.version) {
+                FencedWriteOutcome::AddressConflict
+            } else {
+                FencedWriteOutcome::FenceMismatch
+            },
+        )
     }
 }
 

@@ -76,6 +76,19 @@ pub struct WriteFence {
     pub value: Bytes,
 }
 
+/// The outcome of [`FencedConditionalWriteSpace::write_fenced`]. A rejected
+/// write changes neither the address nor the fence slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FencedWriteOutcome {
+    /// The write applied, and the address now holds this version.
+    Written(Version),
+    /// The fence slot does not hold the given fence.
+    FenceMismatch,
+    /// The fence slot holds the given fence, but the address is not at the
+    /// expected version.
+    AddressConflict,
+}
+
 /// Conditional writes that atomically validate a leadership fence.
 ///
 /// Each space has one fence slot stored beside its addresses, on the same shard
@@ -110,8 +123,16 @@ pub trait FencedConditionalWriteSpace: ConditionalWriteSpace {
     ) -> impl std::future::Future<Output = ConditionalWriteResult<Option<WriteFence>>>;
 
     /// [`ConditionalWriteSpace::write`], but only while the fence slot is still
-    /// at `fence.version`. Returns `None` if either check fails, without
-    /// changing the address or the slot.
+    /// at `fence.version`. Returns [`FencedWriteOutcome::FenceMismatch`] if the
+    /// slot isn't, even if the address doesn't match either, and
+    /// [`FencedWriteOutcome::AddressConflict`] if only the address doesn't.
+    ///
+    /// Backends that can't tell which check failed find out by reading the
+    /// slot after the write is rejected. If the fence changes before that
+    /// read, they report `FenceMismatch` even though the address rejected the
+    /// write; callers handle that like any lost fence. They never report
+    /// `AddressConflict` when the fence rejected the write, because a fence
+    /// version is never reused.
     fn write_fenced(
         &mut self,
         space_id: &str,
@@ -119,5 +140,5 @@ pub trait FencedConditionalWriteSpace: ConditionalWriteSpace {
         expected_version: Option<Version>,
         value: Bytes,
         fence: WriteFence,
-    ) -> impl std::future::Future<Output = ConditionalWriteResult<Option<Version>>>;
+    ) -> impl std::future::Future<Output = ConditionalWriteResult<FencedWriteOutcome>>;
 }

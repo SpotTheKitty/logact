@@ -9,6 +9,7 @@ use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::FencedConditionalWriteSpace;
+use agentbus_api::FencedWriteOutcome;
 use agentbus_api::TailError;
 use agentbus_api::TailResult;
 use agentbus_api::TailableSpace;
@@ -267,16 +268,19 @@ impl FencedConditionalWriteSpace for DynamoConditionalWriteSpace {
         expected_version: Option<Version>,
         value: Bytes,
         fence: WriteFence,
-    ) -> ConditionalWriteResult<Option<Version>> {
+    ) -> ConditionalWriteResult<FencedWriteOutcome> {
         let fence_version = try_version_to_u64(&fence.version).ok_or_else(|| {
             ConditionalWriteError::InternalError(anyhow!(
                 "invalid fence version: expected 8 bytes, got {}",
                 fence.version.0.len()
             ))
         })?;
-        let Some((new_version, condition_expr, condition_val)) = write_condition(expected_version)
+        let Some((new_version, condition_expr, condition_val)) =
+            write_condition(expected_version.clone())
         else {
-            return Ok(None);
+            return Err(ConditionalWriteError::InternalError(anyhow!(
+                "invalid expected version: {expected_version:?}"
+            )));
         };
         let check = ConditionCheck::builder()
             .table_name(&self.table_name)
@@ -309,11 +313,11 @@ impl FencedConditionalWriteSpace for DynamoConditionalWriteSpace {
             .send()
             .await;
         match result {
-            Ok(_) => Ok(Some(version_from_u64(new_version))),
+            Ok(_) => Ok(FencedWriteOutcome::Written(version_from_u64(new_version))),
             Err(error) => {
                 let error = error.into_service_error();
-                if cancelled_with(&error, "ConditionalCheckFailed") {
-                    return Ok(None);
+                if let Some(outcome) = fenced_rejection(&error) {
+                    return Ok(outcome);
                 }
                 if cancelled_with(&error, "TransactionConflict") {
                     return Err(ConditionalWriteError::TransactionConflict(error.into()));
@@ -341,6 +345,26 @@ fn write_condition(
     ))
 }
 
+/// The outcome of a fenced write whose transaction DynamoDB cancelled because
+/// a condition failed, or `None` for any other error. DynamoDB gives one
+/// cancellation reason per transaction item, in order: the fence check, then
+/// the address put. An item that passed has the code `None`, and the outcome
+/// is `AddressConflict` only if the fence check passed.
+fn fenced_rejection(error: &TransactWriteItemsError) -> Option<FencedWriteOutcome> {
+    let TransactWriteItemsError::TransactionCanceledException(cancelled) = error else {
+        return None;
+    };
+    let mut codes = cancelled
+        .cancellation_reasons()
+        .iter()
+        .map(|reason| reason.code());
+    match (codes.next().flatten(), codes.next().flatten()) {
+        (Some("ConditionalCheckFailed"), _) => Some(FencedWriteOutcome::FenceMismatch),
+        (Some("None"), Some("ConditionalCheckFailed")) => Some(FencedWriteOutcome::AddressConflict),
+        _ => None,
+    }
+}
+
 /// Whether DynamoDB cancelled the transaction for `code`.
 fn cancelled_with(error: &TransactWriteItemsError, code: &str) -> bool {
     matches!(
@@ -353,9 +377,11 @@ fn cancelled_with(error: &TransactWriteItemsError, code: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use aws_sdk_dynamodb::operation::describe_table::DescribeTableOutput;
+    use aws_sdk_dynamodb::types::CancellationReason;
     use aws_sdk_dynamodb::types::KeySchemaElement;
     use aws_sdk_dynamodb::types::KeyType;
     use aws_sdk_dynamodb::types::TableDescription;
+    use aws_sdk_dynamodb::types::error::TransactionCanceledException;
     use aws_smithy_mocks::MockResponseInterceptor;
     use aws_smithy_mocks::Rule;
     use aws_smithy_mocks::RuleMode;
@@ -487,5 +513,38 @@ mod tests {
             .err()
             .expect("should fail with nonexistent table");
         assert!(err.to_string().contains("failed to describe table"));
+    }
+
+    #[test]
+    fn fenced_rejection_names_the_failed_check() {
+        let cancelled = |codes: &[&str]| {
+            let reasons = codes
+                .iter()
+                .map(|code| CancellationReason::builder().code(*code).build());
+            TransactWriteItemsError::TransactionCanceledException(
+                TransactionCanceledException::builder()
+                    .set_cancellation_reasons(Some(reasons.collect()))
+                    .build(),
+            )
+        };
+        let cases = [
+            (
+                ["ConditionalCheckFailed", "None"],
+                Some(FencedWriteOutcome::FenceMismatch),
+            ),
+            (
+                ["None", "ConditionalCheckFailed"],
+                Some(FencedWriteOutcome::AddressConflict),
+            ),
+            (
+                ["ConditionalCheckFailed", "ConditionalCheckFailed"],
+                Some(FencedWriteOutcome::FenceMismatch),
+            ),
+            (["None", "TransactionConflict"], None),
+            (["TransactionConflict", "ConditionalCheckFailed"], None),
+        ];
+        for (codes, expected) in cases {
+            assert_eq!(fenced_rejection(&cancelled(&codes)), expected, "{codes:?}");
+        }
     }
 }

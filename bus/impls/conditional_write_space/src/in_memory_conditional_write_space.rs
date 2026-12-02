@@ -14,6 +14,7 @@ use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::Environment;
 use agentbus_api::FencedConditionalWriteSpace;
+use agentbus_api::FencedWriteOutcome;
 use agentbus_api::TailError;
 use agentbus_api::TailResult;
 use agentbus_api::TailableSpace;
@@ -215,7 +216,7 @@ impl FencedConditionalWriteSpace for InMemoryConditionalWriteSpace {
         expected_version: Option<Version>,
         value: Bytes,
         fence: WriteFence,
-    ) -> ConditionalWriteResult<Option<Version>> {
+    ) -> ConditionalWriteResult<FencedWriteOutcome> {
         let check = self.check();
         let holds_fence = self
             .fences
@@ -223,16 +224,16 @@ impl FencedConditionalWriteSpace for InMemoryConditionalWriteSpace {
             .get(space_id)
             .is_some_and(|entry| entry.is_live(check) && entry.value.version == fence.version);
         if !holds_fence {
-            return Ok(None);
+            return Ok(FencedWriteOutcome::FenceMismatch);
         }
         let mut state = self.state.borrow_mut();
         let space = state.entry(space_id.to_owned()).or_default();
         if !is_version_match_and_alive(space.get(&address), check, expected_version.as_ref()) {
-            return Ok(None);
+            return Ok(FencedWriteOutcome::AddressConflict);
         }
         let entry = self.new_entry(value, check);
         let version = entry.value.version.clone();
         space.insert(address, entry);
-        Ok(Some(version))
+        Ok(FencedWriteOutcome::Written(version))
     }
 }
