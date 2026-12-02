@@ -24,10 +24,15 @@ use tonic::transport::server::TcpIncoming;
 use super::IntegrationFixture;
 use super::WriteOnceAgentBusGenericFixture;
 use crate::conditional_write_space::fixtures::sqlite::SqliteConditionalWriteSpaceFixture;
+use crate::write_once_space::fixtures::FencedWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::WriteOnceAdapterFixture;
 
 pub type SqliteAgentBusFixture =
     WriteOnceAgentBusGenericFixture<WriteOnceAdapterFixture<SqliteConditionalWriteSpaceFixture>>;
+
+pub type SqliteFencedAgentBusFixture = WriteOnceAgentBusGenericFixture<
+    FencedWriteOnceSpaceFixture<SqliteConditionalWriteSpaceFixture>,
+>;
 
 pub struct IntegrationTestFixture {
     server_handle: tokio::task::JoinHandle<()>,

@@ -20,7 +20,7 @@ conformance::define_driver! {
     $,
     root = agentbus_tests,
     module = write_once_space,
-    scenario_mods = [test_scenarios],
+    scenario_mods = [test_scenarios, fenced],
     fixtures = write_once_space_fixtures,
     suite = write_once_space,
 }

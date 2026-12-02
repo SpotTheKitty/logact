@@ -45,6 +45,24 @@ macro_rules! tailable_space_fixtures {
         ]);
         $cb!([
             $crate::tailable_space::fixtures::WosTailableFixture<
+                $crate::write_once_space::fixtures::FencedWriteOnceSpaceFixture<
+                    $crate::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture,
+                >,
+            >,
+            tail_wos_fenced_in_memory,
+            sim
+        ]);
+        $cb!([
+            $crate::tailable_space::fixtures::WosTailableFixture<
+                $crate::write_once_space::fixtures::FencedWriteOnceSpaceFixture<
+                    $crate::conditional_write_space::fixtures::sqlite::SqliteConditionalWriteSpaceFixture,
+                >,
+            >,
+            tail_wos_fenced_sqlite,
+            integration
+        ]);
+        $cb!([
+            $crate::tailable_space::fixtures::WosTailableFixture<
                 $crate::write_once_space::fixtures::simtest::ChanneledWriteOnceSpaceFixture,
             >,
             tail_wos_channeled,

@@ -12,6 +12,7 @@
 #[conformance_macros::scenarios(commit_service_voters_list)]
 mod defs {
     use std::collections::HashMap;
+    use std::time::Duration;
 
     use agent_bus_proto_rust::agent_bus::BusEntry;
     use agent_bus_proto_rust::agent_bus::DeciderPolicy;
@@ -225,10 +226,9 @@ mod defs {
         Ok(())
     }
 
-    /// Commit through one server, then through a fresh one. Returns the log,
-    /// the position the fresh server's denied intention landed at, and how
-    /// many policy batches the log held before the fresh server started.
-    async fn restart<F: DeciderPolicyFixture>(fixture: &F) -> Result<(Vec<BusEntry>, i64, usize)> {
+    /// Set up a bus and commit through one server. Returns the bus, the server,
+    /// and how many policy batches the log then holds.
+    async fn start<F: DeciderPolicyFixture>(fixture: &F) -> Result<(String, F::Impl, usize)> {
         let bus_id = set_up(
             fixture,
             "voter-restart",
@@ -238,11 +238,40 @@ mod defs {
         let first = fixture.create_impl();
         commit_expecting(&first, &bus_id, "forbidden 1", false).await?;
         let batches = policy_batch_count(&read_log(fixture, &first, &bus_id).await);
+        Ok((bus_id, first, batches))
+    }
 
+    /// Commit through a fresh server. Returns the log and the position the
+    /// fresh server's denied intention landed at.
+    async fn restart<F: DeciderPolicyFixture>(
+        fixture: &F,
+        bus_id: &str,
+    ) -> Result<(Vec<BusEntry>, i64)> {
         let second = fixture.create_impl();
-        let denied = commit_expecting(&second, &bus_id, "forbidden 2", false).await?;
-        commit_expecting(&second, &bus_id, "allowed", true).await?;
-        Ok((read_log(fixture, &second, &bus_id).await, denied, batches))
+        let denied = commit_expecting(&second, bus_id, "forbidden 2", false).await?;
+        commit_expecting(&second, bus_id, "allowed", true).await?;
+        Ok((read_log(fixture, &second, bus_id).await, denied))
+    }
+
+    /// Wait until a fresh server loads the checkpoint `service` saved for
+    /// `bus_id`. Checkpoints may be saved in the background, and a restart
+    /// finds one only once it reaches storage.
+    async fn await_stored_checkpoint<F: CheckpointFixture>(
+        fixture: &F,
+        service: &F::Impl,
+        bus_id: &str,
+    ) -> Result<()> {
+        let saved = fixture.checkpoint_position(service, bus_id).await?;
+        for _ in 0..100 {
+            let stored = fixture
+                .checkpoint_position(&fixture.create_impl(), bus_id)
+                .await;
+            if stored.is_ok_and(|position| position >= saved) {
+                return Ok(());
+            }
+            fixture.get_env().sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::bail!("the checkpoint at position {saved} never reached storage")
     }
 
     /// A new server reads the voters from the log, so they keep voting.
@@ -253,7 +282,8 @@ mod defs {
         if !fixture.runs_voters() {
             return Ok(());
         }
-        let (entries, denied, _) = restart(fixture).await?;
+        let (bus_id, _first, _) = start(fixture).await?;
+        let (entries, denied) = restart(fixture, &bus_id).await?;
         anyhow::ensure!(voter_ids(&entries, denied) == ["deny"]);
         Ok(())
     }
@@ -271,7 +301,9 @@ mod defs {
         if !fixture.runs_voters() || !fixture.is_checkpoint_durable() {
             return Ok(());
         }
-        let (entries, _, batches) = restart(fixture).await?;
+        let (bus_id, first, batches) = start(fixture).await?;
+        await_stored_checkpoint(fixture, &first, &bus_id).await?;
+        let (entries, _) = restart(fixture, &bus_id).await?;
         anyhow::ensure!(
             policy_batch_count(&entries) == batches,
             "a restarted server with durable checkpoints must not append the policy again"

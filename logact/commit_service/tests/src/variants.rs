@@ -115,6 +115,7 @@ macro_rules! commit_service_fixtures {
         // storage and policy register), dispatching each request to a
         // randomly-picked one.
         $cb!([RandomRoutingCommitServiceFixture<SimpleMemoryFixture>, random_routing, sim] $(, $ctx)?);
+        $cb!([$crate::fixtures::RandomRoutingCommitServiceFixture<agentbus_tests::fixtures::simtest::SpaceFenced>, random_routing_fenced, sim] $(, $ctx)?);
         $cb!(
             [
                 RandomRoutingCommitServiceFixture<FaultInjectingFixture<SimpleMemoryFixture>>,

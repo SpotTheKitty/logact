@@ -39,12 +39,14 @@ use super::write_once_mixed_version_fixture::SimpleBigTailWindowAndWindowed;
 use super::write_once_mixed_version_fixture::V1AndSimpleBigTailWindow;
 use super::write_once_mixed_version_fixture::WriteOnceMixedVersionFixture;
 use crate::common::fault_config::FaultConfig;
+use crate::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture;
 use crate::impls::chained_agentbus::ChainedAgentBus;
 use crate::impls::chained_agentbus::ChainedMode;
 use crate::impls::fault_injecting_agentbus::FaultInjectingAgentBus;
 use crate::impls::latency_wrapper::LatencyWrapper;
 use crate::impls::retrying_agentbus::RetryingAgentBus;
 use crate::simulator::Simulator;
+use crate::write_once_space::fixtures::FencedWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::simtest::AmbiguousOnceWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::simtest::CachingWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::simtest::ChanneledWriteOnceSpaceFixture;
@@ -717,4 +719,16 @@ pub type SpaceInMemoryV1AndSimpleBigTailWindow = WriteOnceMixedVersionFixture<
 pub type SpaceInMemorySimpleBigTailWindowAndWindowed = WriteOnceMixedVersionFixture<
     FaultInjectingWriteOnceSpaceFixture<InMemoryWriteOnceSpaceFixture>,
     SimpleBigTailWindowAndWindowed,
+>;
+
+/// Write-once buses over fenced conditional storage, with durable test outcomes.
+pub type SpaceFenced = WriteOnceAgentBusGenericFixture<
+    FencedWriteOnceSpaceFixture<InMemoryConditionalWriteSpaceFixture>,
+>;
+pub type SpaceFencedV2 = WriteOnceAgentBusV2GenericFixture<
+    FencedWriteOnceSpaceFixture<InMemoryConditionalWriteSpaceFixture>,
+>;
+pub type SpaceFencedV2Windowed = WriteOnceAgentBusV2GenericFixture<
+    FencedWriteOnceSpaceFixture<InMemoryConditionalWriteSpaceFixture>,
+    WindowedSequencer,
 >;
