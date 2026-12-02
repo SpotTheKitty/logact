@@ -18,11 +18,17 @@ use agentbus_api::WriteFence;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
+use anyhow::anyhow;
 use bytes::Bytes;
 use futures_intrusive::sync::LocalMutex;
 use lru::LruCache;
 
 const MAX_CACHED_SPACES: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
+
+/// How many fenced writes one `write` tries before giving up. A writer whose
+/// cached fence is stale needs two: the first fails, and the second runs after
+/// taking the fence back. The third covers one more lost race.
+pub const MAX_ATTEMPTS: usize = 3;
 
 /// The fence this writer holds in each space. A space's mutex makes takeovers
 /// and invalidations in that space happen one at a time. If a space is
@@ -46,8 +52,11 @@ type Fences = LruCache<String, Rc<LocalMutex<Option<WriteFence>>>>;
 /// and writers can share a space with fenced writers. An insert by a plain
 /// writer shows up as `AddressAlreadyExists`.
 ///
-/// Each `write` makes one attempt and reports a transient failure as is; wrap
-/// the space in a retrying layer to retry them.
+/// Each `write` makes one attempt and returns transient errors unchanged; wrap
+/// the space in a retrying layer to retry them. If other writers keep taking
+/// the fence, `write` gives up after [`MAX_ATTEMPTS`] tries and returns
+/// `BackendUnavailable`: nothing was written, so the caller can back off and
+/// retry.
 ///
 /// [`WriteOnceSpaceAdapter`]: crate::WriteOnceSpaceAdapter
 pub struct FencedWriteOnceSpace<C> {
@@ -106,24 +115,22 @@ fn map_write_error(error: ConditionalWriteError, address: u64) -> WriteOnceError
 
 impl<C: FencedConditionalWriteSpace + Clone> FencedWriteOnceSpace<C> {
     /// The fence this writer holds in `space_id`, taking it over if needed.
-    async fn acquire(&self, space_id: &str) -> WriteOnceResult<WriteFence> {
+    /// Returns `None` if another writer replaced the fence in the middle of
+    /// the takeover.
+    async fn acquire(&self, space_id: &str) -> WriteOnceResult<Option<WriteFence>> {
         let space = self.space(space_id);
         let mut held = space.lock().await;
         if let Some(fence) = held.as_ref() {
-            return Ok(fence.clone());
+            return Ok(Some(fence.clone()));
         }
         let mut inner = self.inner.clone();
-        loop {
-            let observed = inner.read_fence(space_id).await.map_err(map_error)?;
-            let fence = inner
-                .write_fence(space_id, observed.map(|entry| entry.version), Bytes::new())
-                .await
-                .map_err(map_error)?;
-            if let Some(fence) = fence {
-                *held = Some(fence.clone());
-                return Ok(fence);
-            }
-        }
+        let observed = inner.read_fence(space_id).await.map_err(map_error)?;
+        let fence = inner
+            .write_fence(space_id, observed.map(|entry| entry.version), Bytes::new())
+            .await
+            .map_err(map_error)?;
+        held.clone_from(&fence);
+        Ok(fence)
     }
 
     /// Drops the cached fence if it is still `stale`. If a clone has already
@@ -140,8 +147,10 @@ impl<C: FencedConditionalWriteSpace + Clone> FencedWriteOnceSpace<C> {
 impl<C: FencedConditionalWriteSpace + Clone + 'static> WriteOnceSpace for FencedWriteOnceSpace<C> {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         let mut inner = self.inner.clone();
-        loop {
-            let fence = self.acquire(space_id).await?;
+        for _ in 0..MAX_ATTEMPTS {
+            let Some(fence) = self.acquire(space_id).await? else {
+                continue;
+            };
             let outcome = inner
                 .write_fenced(space_id, address, None, value.clone(), fence.clone())
                 .await
@@ -154,6 +163,9 @@ impl<C: FencedConditionalWriteSpace + Clone + 'static> WriteOnceSpace for Fenced
                 }
             }
         }
+        Err(WriteOnceError::BackendUnavailable(anyhow!(
+            "gave up writing address {address} of space {space_id}: other writers took the fence on all {MAX_ATTEMPTS} tries"
+        )))
     }
 
     async fn read(&self, space_id: &str, address: u64) -> WriteOnceResult<Option<Bytes>> {

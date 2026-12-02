@@ -20,6 +20,7 @@ mod defs {
     use agentbus_api::WriteOnceError;
     use agentbus_api::WriteOnceSpace;
     use agentbus_api::environment::Environment;
+    use agentbus_conditional_write_space::MAX_ATTEMPTS;
     use anyhow::Result;
     use anyhow::ensure;
     use bytes::Bytes;
@@ -164,6 +165,91 @@ mod defs {
             "the fence should have changed before the read-back"
         );
         ensure!(writer.read("bus", 1).await? == Some(Bytes::from("plain")));
+        Ok(())
+    }
+
+    /// If the fence is lost before every fenced write lands, `write` gives up
+    /// after `MAX_ATTEMPTS` tries with a retryable error, instead of taking the
+    /// fence back forever.
+    #[scenario_for(agentbus_tests::write_once_space::fixtures::ScriptedFencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture, agentbus_tests::impls::scripted_fenced_space::LoseFence>, suffix = wos_fenced_lose_fence, sim_only)]
+    pub async fn run_a_write_that_keeps_losing_the_fence_gives_up<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteOnceSpaceTestFixture<Env = Simulator> + ScriptedFenceFixture,
+    {
+        let mut writer = fixture.create_impl();
+        let result = writer.write("bus", 0, Bytes::from("value")).await;
+        ensure!(
+            matches!(result, Err(WriteOnceError::BackendUnavailable(_))),
+            "the write should give up with a retryable error, got {result:?}"
+        );
+        ensure!(
+            fixture.fenced_writes() == MAX_ATTEMPTS,
+            "the write made {} fenced attempts, not {MAX_ATTEMPTS}",
+            fixture.fenced_writes()
+        );
+        ensure!(writer.read("bus", 0).await?.is_none());
+        Ok(())
+    }
+
+    /// Two writers write alternate addresses of one space at the same time, so
+    /// each keeps taking the fence from the other. Both finish, and the only
+    /// error either sees is the retryable one from giving up.
+    #[scenario_for(agentbus_tests::write_once_space::fixtures::FencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wos_fenced_contention, sim_only, latency_ms = 20)]
+    pub async fn run_contending_writers_both_finish<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteOnceSpaceTestFixture<Env = Simulator>,
+    {
+        const ADDRESSES: u64 = 32;
+        let writer = |parity: u64| {
+            let mut space = fixture.create_impl();
+            async move {
+                for address in (0..ADDRESSES).filter(|address| address % 2 == parity) {
+                    let value = Bytes::from(address.to_string());
+                    while let Err(error) = space.write("bus", address, value.clone()).await {
+                        ensure!(
+                            matches!(error, WriteOnceError::BackendUnavailable(_)),
+                            "unexpected error writing {address}: {error:?}"
+                        );
+                    }
+                }
+                Ok(())
+            }
+        };
+        let (even, odd) = futures::future::join(writer(0), writer(1)).await;
+        even?;
+        odd?;
+        let reader = fixture.create_impl();
+        for address in 0..ADDRESSES {
+            ensure!(reader.read("bus", address).await? == Some(Bytes::from(address.to_string())));
+        }
+        Ok(())
+    }
+
+    /// With a fence TTL shorter than the network latency, every fence expires
+    /// before its write lands. The write must still give up quickly, with a
+    /// retryable error.
+    #[scenario_for(agentbus_tests::write_once_space::fixtures::FencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wos_fenced_expiring, sim_only, ttl_ms = 1, latency_ms = 100)]
+    pub async fn run_a_write_whose_fence_keeps_expiring_gives_up<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteOnceSpaceTestFixture<Env = Simulator>,
+    {
+        let env = fixture.get_env();
+        let started = env.with_clock(|clock| clock.monotonic_time());
+        let result = fixture
+            .create_impl()
+            .write("bus", 0, Bytes::from("value"))
+            .await;
+        let elapsed = env
+            .with_clock(|clock| clock.monotonic_time())
+            .duration_since(started);
+        ensure!(
+            matches!(result, Ok(()) | Err(WriteOnceError::BackendUnavailable(_))),
+            "unexpected result {result:?}"
+        );
+        ensure!(
+            elapsed <= Duration::from_secs(2),
+            "the write took {elapsed:?} to give up"
+        );
         Ok(())
     }
 }

@@ -11,6 +11,7 @@ license = "MIT"
 [dependencies]
 agent_bus_proto-rust = { path = "../../proto" }
 agentbus_api = { version = "0.1.0", path = "../../api" }
+anyhow = "1.0.104"
 bytes = { version = "1.12.1", features = ["serde"] }
 futures-intrusive = "0.5.0"
 lru = { version = "0.19.0", default-features = false }

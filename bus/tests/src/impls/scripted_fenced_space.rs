@@ -45,6 +45,9 @@ pub enum Behavior {
     /// the outcome by reading the fence slot afterwards, as ZippyDB and SQLite
     /// do. The hook runs just before that read.
     ReadBack,
+    /// Reject every fenced write with `FenceMismatch`, as if the fence expired
+    /// or another writer took it just before each write arrived.
+    LoseFence,
 }
 
 /// Picks a [`Behavior`] through a type parameter, because `#[scenario_for]`
@@ -56,6 +59,7 @@ pub trait FenceScript: 'static {
 pub struct Forward;
 pub struct Conflict<const APPLIED: bool>;
 pub struct ReadBack;
+pub struct LoseFence;
 
 impl FenceScript for Forward {
     const BEHAVIOR: Behavior = Behavior::Forward;
@@ -67,6 +71,10 @@ impl<const APPLIED: bool> FenceScript for Conflict<APPLIED> {
 
 impl FenceScript for ReadBack {
     const BEHAVIOR: Behavior = Behavior::ReadBack;
+}
+
+impl FenceScript for LoseFence {
+    const BEHAVIOR: Behavior = Behavior::LoseFence;
 }
 
 /// Wraps a fenced space and handles its fenced writes as `behavior` says;
@@ -184,6 +192,7 @@ impl<C: FencedConditionalWriteSpace> FencedConditionalWriteSpace for ScriptedFen
                     FencedWriteOutcome::FenceMismatch
                 })
             }
+            Behavior::LoseFence => Ok(FencedWriteOutcome::FenceMismatch),
         }
     }
 }
