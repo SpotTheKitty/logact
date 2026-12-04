@@ -27,9 +27,6 @@ pub struct FeatureFlags {
     pub enable_leased_policy_reads: bool,
     /// Poll the commit-service policy register in the background to renew its lease as it expires.
     pub enable_policy_lease_keepalive: bool,
-    /// Check caller eligibility inside the `channeled_svc` channels instead of
-    /// the Thrift authorizer.
-    pub enable_eligibility_under_channel: bool,
     /// Serve write-once buses with `WriteOnceAgentBusV2` and `SimpleSequencer`,
     /// looking for the tail as far back as `WindowedSequencer` (8 positions).
     pub enable_wobusv2_simple_bigtailwindow: bool,
@@ -51,7 +48,6 @@ impl Default for FeatureFlags {
             disable_direct_agentbus_appends: false,
             enable_leased_policy_reads: false,
             enable_policy_lease_keepalive: false,
-            enable_eligibility_under_channel: false,
             enable_wobusv2_simple_bigtailwindow: false,
             enable_wobusv2_windowed: false,
             enable_fenced_write_once_space: false,

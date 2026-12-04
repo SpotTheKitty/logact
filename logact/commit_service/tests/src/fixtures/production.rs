@@ -98,7 +98,6 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
             disable_direct_agentbus_appends: _,
             enable_leased_policy_reads: _,
             enable_policy_lease_keepalive: _,
-            enable_eligibility_under_channel: _,
             enable_wobusv2_simple_bigtailwindow: _,
             enable_wobusv2_windowed: _,
             enable_fenced_write_once_space: _,
