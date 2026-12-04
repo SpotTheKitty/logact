@@ -19,9 +19,6 @@ pub struct FeatureFlags {
     pub enable_speculative_decisions: bool,
     /// Serialize commit intentions per bus.
     pub enable_commit_buffering: bool,
-    /// Retained for compatibility; the commit service always restricts direct
-    /// appends to agent events and mail.
-    pub disable_direct_agentbus_appends: bool,
     /// Serve commit-service policy reads from a lease over the policy register
     /// instead of reading the register on every commit.
     pub enable_leased_policy_reads: bool,
@@ -45,7 +42,6 @@ impl Default for FeatureFlags {
             enable_background_replay_checkpoints: false,
             enable_speculative_decisions: false,
             enable_commit_buffering: true,
-            disable_direct_agentbus_appends: false,
             enable_leased_policy_reads: false,
             enable_policy_lease_keepalive: false,
             enable_wobusv2_simple_bigtailwindow: false,
