@@ -13,6 +13,7 @@ use std::rc::Rc;
 use agent_bus_proto_rust::agent_bus::DeciderPolicy;
 use agentbus_api::AgentBusMetrics;
 use agentbus_api::AgentbusLogger;
+use agentbus_api::ExtremelyUnsafeNoOpGate;
 use agentbus_api::NoopLogger;
 use agentbus_api::NoopMetrics;
 use agentbus_api::RealEnvironment;
@@ -22,13 +23,13 @@ use agentbus_factory::ChanneledAgentBusFactory as _;
 use agentbus_factory::CoreAgentBusFactory;
 use anyhow::Context as _;
 use anyhow::Result;
+use logact_commit_service_channeled::ChanneledCommitService;
 use logact_commit_service_common_engine::DelegatingVoterFactory;
 use logact_commit_service_common_engine::LlmVoterFactory;
 use logact_commit_service_common_engine::Observability;
 use logact_commit_service_common_engine::PolicyState;
 use logact_commit_service_common_engine::RuleBasedVoterFactory;
 use logact_commit_service_common_engine::validate_voter_configs;
-use logact_commit_service_core::ChanneledCommitService;
 use logact_commit_service_policy_register::StoragePolicyRegister;
 use logact_commit_service_policy_register::SynchronousRegisterProvider;
 use logact_commit_service_policy_register::bootstrap_policy_register_if_absent;
@@ -92,33 +93,33 @@ fn build_sqlite_backed_commit_service(
     .build_on(environment.clone(), ParsedBackend::Sqlite(path_string))
     .context("failed to initialize AgentBus storage")?;
 
-    Ok(ChanneledCommitService::new_on_environment(
-        environment.clone(),
-        bus,
-        move |bus| {
-            let storage = Rc::new(storage);
-            let observability = Observability {
-                metrics: Rc::new(NoopMetrics),
-                logger: Rc::new(NoopLogger),
-                environment: environment.clone(),
-            };
-            let voter_factory = DelegatingVoterFactory::new(
-                LlmVoterFactory::default(),
-                RuleBasedVoterFactory,
-                observability,
-            );
-            let policy_validator = voter_factory.clone();
-            let policy_provider = SynchronousRegisterProvider::new(
-                StoragePolicyRegister::new(storage.clone(), POLICY_REGISTER_KEY),
-                move |policy| validate_voter_configs(&policy_validator, policy),
-            );
+    let storage = Rc::new(storage);
+    let observability = Observability {
+        metrics: Rc::new(NoopMetrics),
+        logger: Rc::new(NoopLogger),
+        environment: environment.clone(),
+    };
+    let voter_factory = DelegatingVoterFactory::new(
+        LlmVoterFactory::default(),
+        RuleBasedVoterFactory,
+        observability,
+    );
+    let policy_validator = voter_factory.clone();
+    let policy_provider = SynchronousRegisterProvider::new(
+        StoragePolicyRegister::new(storage.clone(), POLICY_REGISTER_KEY),
+        move |policy| validate_voter_configs(&policy_validator, policy),
+    );
+    let service = ReplayCommitService::new(
+        bus.clone(),
+        voter_factory,
+        policy_provider,
+        StorageCheckpoints::new(storage),
+    );
 
-            ReplayCommitService::new(
-                bus,
-                voter_factory,
-                policy_provider,
-                StorageCheckpoints::new(storage),
-            )
-        },
+    Ok(ChanneledCommitService::spawn_on(
+        environment,
+        bus,
+        service,
+        ExtremelyUnsafeNoOpGate,
     ))
 }

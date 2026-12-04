@@ -16,7 +16,7 @@ use agentbus_core::RealEnvironment;
 use anyhow::Context as _;
 use anyhow::Result;
 use logact_commit_service_api::CommitSvc as _;
-use logact_commit_service_core::ChanneledCommitService;
+use logact_commit_service_channeled::ChanneledCommitService;
 use logact_commit_service_grpc::GrpcCommitServiceHandler;
 use logact_commit_service_grpc_proto_rust::logact_commit_service::commit_service_server::CommitServiceServer;
 use tokio::net::UnixListener;

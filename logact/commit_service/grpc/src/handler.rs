@@ -6,7 +6,7 @@
  */
 
 use logact_commit_service_api::CommitError;
-use logact_commit_service_core::ChanneledCommitServiceHandle;
+use logact_commit_service_channeled::ChanneledCommitServiceHandle;
 use logact_commit_service_grpc_proto_rust::logact_commit_service::CommitIntentionRequest;
 use logact_commit_service_grpc_proto_rust::logact_commit_service::CommitIntentionResponse;
 use logact_commit_service_grpc_proto_rust::logact_commit_service::CreateBusRequest;

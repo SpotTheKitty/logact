@@ -8,8 +8,5 @@
 //! Wrappers for the LogAct commit service.
 
 pub mod buffering;
-pub mod channeled;
 
 pub use buffering::BufferingCommitService;
-pub use channeled::ChanneledCommitService;
-pub use channeled::ChanneledCommitServiceHandle;
