@@ -31,7 +31,4 @@ tracing-glog = { version = "0.4.1", features = ["ansi", "tracing-log"] }
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
 
 [dev-dependencies]
-agentbus_simple = { version = "0.1.0", path = "../impls/simple" }
-agentbus_simulator = { version = "0.1.0", path = "../simulator" }
-rand = "0.10.3"
 serde_yaml = "0.9.25"

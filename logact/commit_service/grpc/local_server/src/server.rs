@@ -11,10 +11,10 @@ use std::rc::Rc;
 
 use agentbus_core::AgentBusHandler;
 use agentbus_core::AgentBusServiceServer;
-use agentbus_core::ChanneledAgentBus;
 use agentbus_core::RealEnvironment;
 use anyhow::Context as _;
 use anyhow::Result;
+use channeled_svc_agentbus::ChanneledAgentBus;
 use logact_commit_service_api::CommitSvc as _;
 use logact_commit_service_channeled::ChanneledCommitService;
 use logact_commit_service_grpc::GrpcCommitServiceHandler;

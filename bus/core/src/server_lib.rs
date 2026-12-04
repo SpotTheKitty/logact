@@ -15,6 +15,7 @@ use std::net::SocketAddr;
 use std::rc::Rc;
 
 use anyhow::Result;
+use channeled_svc_agentbus::ChanneledAgentBus;
 use futures::StreamExt;
 use signal_hook::consts::signal::SIGINT;
 use signal_hook::consts::signal::SIGTERM;
@@ -29,7 +30,6 @@ use tracing_subscriber::layer::SubscriberExt;
 use crate::AgentBusHandler;
 use crate::AgentBusMetrics;
 use crate::AgentBusServiceServer;
-use crate::ChanneledAgentBus;
 use crate::FeatureFlags;
 use crate::RealEnvironment;
 

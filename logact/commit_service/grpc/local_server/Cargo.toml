@@ -18,6 +18,7 @@ agentbus_api = { version = "0.1.0", path = "../../../../bus/api" }
 agentbus_core = { version = "0.1.0", path = "../../../../bus/core" }
 agentbus_factory = { version = "0.1.0", path = "../../../../bus/core/factory" }
 anyhow = "1.0.104"
+channeled_svc_agentbus = { version = "0.1.0", path = "../../../../bus/channeled/agentbus" }
 clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 logact_commit_service_api = { version = "0.1.0", path = "../../api" }
 logact_commit_service_channeled = { version = "0.1.0", path = "../../channeled" }

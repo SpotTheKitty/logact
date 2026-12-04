@@ -97,7 +97,7 @@ async fn create_test_grpc_server(
     let addr = listener.local_addr()?;
     let bus = InMemoryAgentBus::new(env.clone());
     let bus = ChanneledAgentBus::spawn_on(env, bus, ExtremelyUnsafeNoOpGate);
-    let handler = AgentBusHandler::new(bus.into());
+    let handler = AgentBusHandler::new(bus);
 
     let service = AgentBusServiceServer::new(handler);
 

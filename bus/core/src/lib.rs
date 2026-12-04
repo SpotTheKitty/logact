@@ -6,7 +6,6 @@
  */
 
 // Module declarations
-pub mod channeled_agentbus;
 pub mod client;
 pub mod config;
 pub mod decider;
@@ -31,7 +30,7 @@ pub use agentbus_api::NoopMetrics;
 pub use agentbus_api::RealEnvironment;
 pub use agentbus_observable::ObservableAgentBus;
 use async_trait::async_trait;
-pub use channeled_agentbus::ChanneledAgentBus;
+use channeled_svc_agentbus::ChanneledAgentBus;
 use tonic::Code;
 use tonic::Request;
 use tonic::Response;

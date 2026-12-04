@@ -30,8 +30,8 @@ use channeled_svc_agentbus::ChanneledAgentBus as GatedAgentBus;
 
 /// Shared, type-erased metrics factory.
 ///
-/// The boxed callable keeps `build_with()` non-generic to avoid large per-closure
-/// AgentBus construction codegen.
+/// The boxed callable keeps the factories non-generic over it to avoid large
+/// per-closure AgentBus construction codegen.
 pub type MakeMetrics = Box<dyn Fn() -> Result<Rc<dyn AgentBusMetrics>> + 'static>;
 
 /// Shared, type-erased logger factory.
@@ -70,15 +70,13 @@ impl CoreAgentBusFactory {
     }
 }
 
-impl CoreAgentBusFactory {
-    /// Build the requested backend on `env` and put it behind the channel
-    /// `wrap` chooses.
-    pub fn build_with<W: MigrationSwitchAgentBusWrapper>(
+impl ChanneledAgentBusFactory for CoreAgentBusFactory {
+    fn build_gated_on<G: RequestGate + 'static>(
         self,
         env: Rc<RealEnvironment>,
         backend: ParsedBackend,
-        wrap: W,
-    ) -> Result<W::Output> {
+        gate: G,
+    ) -> Result<GatedAgentBus> {
         let Self {
             blocking_poll_interval,
             make_metrics,
@@ -96,12 +94,16 @@ impl CoreAgentBusFactory {
                     space,
                     env,
                     blocking_poll_interval,
-                    wrap,
+                    gate,
                 ))
             }
             ParsedBackend::Http(grpc_url) => {
                 let endpoint = tonic::transport::Channel::from_shared(grpc_url)?;
-                Ok(wrap.wrap(env, AgentBusClient::new(endpoint.connect_lazy())))
+                Ok(GatedAgentBus::spawn_on(
+                    env,
+                    AgentBusClient::new(endpoint.connect_lazy()),
+                    gate,
+                ))
             }
             ParsedBackend::Sqlite(path) => {
                 let db = SqliteDb::open(Path::new(&path))?;
@@ -119,7 +121,7 @@ impl CoreAgentBusFactory {
                     space,
                     env,
                     blocking_poll_interval,
-                    wrap,
+                    gate,
                 ))
             }
             ParsedBackend::Other(url) => {
@@ -132,70 +134,37 @@ impl CoreAgentBusFactory {
     }
 }
 
-impl ChanneledAgentBusFactory for CoreAgentBusFactory {
-    fn build_gated_on<G: RequestGate + 'static>(
-        self,
-        env: Rc<RealEnvironment>,
-        backend: ParsedBackend,
-        gate: G,
-    ) -> Result<GatedAgentBus> {
-        self.build_with(env, backend, GatedChannel(gate))
-    }
-}
-
-/// Migration scaffolding: puts a backend that a factory built behind the
-/// gated `channeled_svc` channel.
-///
-/// TODO: remove this trait and `build_with` now that only the gated channel
-/// remains.
-pub trait MigrationSwitchAgentBusWrapper {
-    type Output;
-
-    fn wrap<T: AgentBus + 'static>(self, env: Rc<RealEnvironment>, bus: T) -> Self::Output;
-}
-
-/// Builds the write-once bus `env`'s feature flags select over `space` and
-/// puts it behind the channel `wrap` chooses.
-pub fn build_write_once_bus<S, W>(
+/// Builds the write-once bus `env`'s feature flags select over `space` behind a
+/// `channeled_svc` `ChanneledAgentBus` that admits each operation through
+/// `gate`.
+pub fn build_write_once_bus<S, G>(
     space: S,
     env: Rc<RealEnvironment>,
     blocking_poll_interval: Option<Duration>,
-    wrap: W,
-) -> W::Output
+    gate: G,
+) -> GatedAgentBus
 where
     S: WriteOnceSpace + Clone + 'static,
-    W: MigrationSwitchAgentBusWrapper,
+    G: RequestGate + 'static,
 {
     WriteOnceBusVersion::from_feature_flags(&env.feature_flags()).build(
         space,
         env.clone(),
         blocking_poll_interval,
-        WrapOn { env, wrap },
+        GatedOn { env, gate },
     )
 }
 
-struct WrapOn<W> {
+struct GatedOn<G> {
     env: Rc<RealEnvironment>,
-    wrap: W,
+    gate: G,
 }
 
-impl<W: MigrationSwitchAgentBusWrapper> WriteOnceBusConsumer for WrapOn<W> {
-    type Output = W::Output;
-
-    fn consume<B: AgentBus + 'static>(self, bus: B) -> W::Output {
-        self.wrap.wrap(self.env, bus)
-    }
-}
-
-/// A `channeled_svc` `ChanneledAgentBus` that admits each operation through
-/// the gate.
-pub struct GatedChannel<G>(pub G);
-
-impl<G: RequestGate + 'static> MigrationSwitchAgentBusWrapper for GatedChannel<G> {
+impl<G: RequestGate + 'static> WriteOnceBusConsumer for GatedOn<G> {
     type Output = GatedAgentBus;
 
-    fn wrap<T: AgentBus + 'static>(self, env: Rc<RealEnvironment>, bus: T) -> GatedAgentBus {
-        GatedAgentBus::spawn_on(env, bus, self.0)
+    fn consume<B: AgentBus + 'static>(self, bus: B) -> GatedAgentBus {
+        GatedAgentBus::spawn_on(self.env, bus, self.gate)
     }
 }
 

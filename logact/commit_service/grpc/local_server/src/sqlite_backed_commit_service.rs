@@ -17,12 +17,12 @@ use agentbus_api::ExtremelyUnsafeNoOpGate;
 use agentbus_api::NoopLogger;
 use agentbus_api::NoopMetrics;
 use agentbus_api::RealEnvironment;
-use agentbus_core::ChanneledAgentBus;
 use agentbus_core::server_lib::ParsedBackend;
 use agentbus_factory::ChanneledAgentBusFactory as _;
 use agentbus_factory::CoreAgentBusFactory;
 use anyhow::Context as _;
 use anyhow::Result;
+use channeled_svc_agentbus::ChanneledAgentBus;
 use logact_commit_service_channeled::ChanneledCommitService;
 use logact_commit_service_common_engine::DelegatingVoterFactory;
 use logact_commit_service_common_engine::LlmVoterFactory;
@@ -85,7 +85,7 @@ fn build_sqlite_backed_commit_service(
         SqliteStorage::open(path).context("failed to initialize CommitService storage")?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .context("failed to restrict LogAct database permissions")?;
-    let bus: ChanneledAgentBus = CoreAgentBusFactory::new(
+    let bus = CoreAgentBusFactory::new(
         None,
         Box::new(|| Ok(Rc::new(NoopMetrics) as Rc<dyn AgentBusMetrics>)),
         Box::new(|| Ok(Rc::new(NoopLogger) as Rc<dyn AgentbusLogger>)),
@@ -95,8 +95,7 @@ fn build_sqlite_backed_commit_service(
         ParsedBackend::Sqlite(path_string),
         ExtremelyUnsafeNoOpGate,
     )
-    .context("failed to initialize AgentBus storage")?
-    .into();
+    .context("failed to initialize AgentBus storage")?;
 
     let storage = Rc::new(storage);
     let observability = Observability {

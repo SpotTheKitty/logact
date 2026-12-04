@@ -48,8 +48,6 @@ fn main(_fb: FacebookInit) -> Result<()> {
             Box::new(|| Ok(Rc::new(NoopMetrics) as Rc<dyn AgentBusMetrics>)),
             Box::new(|| Ok(Rc::new(NoopLogger) as Rc<dyn AgentbusLogger>)),
         );
-        factory
-            .build_gated_on(env, backend, ExtremelyUnsafeNoOpGate)
-            .map(Into::into)
+        factory.build_gated_on(env, backend, ExtremelyUnsafeNoOpGate)
     })
 }
