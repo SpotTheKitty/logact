@@ -106,7 +106,7 @@ production's default flags.
 `logact/commit_service/tests:sim_benchmark` runs any gated-counter scenario on
 any fixture it runs on, exactly as its simtest does, once per seed. Options
 override the scenario's annotation and the feature flags
-(`--background-checkpoints`, `--no-buffering`); `--list` shows the fixtures and
+(`--no-buffering`); `--list` shows the fixtures and
 scenarios:
 
 ```bash

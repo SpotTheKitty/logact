@@ -7,7 +7,7 @@
 
 //! The commit service as production servers build it, with in-memory stand-ins
 //! for ZippyDB. Like the server, each replica reads the environment's feature
-//! flags to pick buffering, background checkpoints and speculative decisions,
+//! flags to pick buffering and speculative decisions,
 //! and runs behind the `channeled_svc` `ChanneledCommitService`
 //! over a bus behind its own `channeled_svc` channel, with gates that admit
 //! every request.
@@ -92,7 +92,6 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
     fn create_impl(&self) -> Self::Impl {
         let env = self.get_env();
         let FeatureFlags {
-            enable_background_replay_checkpoints,
             enable_speculative_decisions: speculative,
             enable_commit_buffering: buffering,
             enable_leased_policy_reads: _,
@@ -109,13 +108,7 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
             env.clone(),
             ENGINE_CACHE,
         )));
-        if enable_background_replay_checkpoints {
-            let checkpoints = BackgroundCheckpoints::new(checkpoints, env.clone());
-            return channeled(env, bus, buffering, move |bus| {
-                ReplayCommitService::new(bus, VoterFactory::default(), policy, checkpoints)
-                    .with_speculative_decisions(speculative)
-            });
-        }
+        let checkpoints = BackgroundCheckpoints::new(checkpoints, env.clone());
         channeled(env, bus, buffering, move |bus| {
             ReplayCommitService::new(bus, VoterFactory::default(), policy, checkpoints)
                 .with_speculative_decisions(speculative)

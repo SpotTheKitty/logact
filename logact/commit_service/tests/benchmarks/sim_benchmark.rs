@@ -65,9 +65,6 @@ struct Args {
     max_iterations: Option<usize>,
     #[arg(long)]
     ttl_ms: Option<u64>,
-    /// Save replay checkpoints in the background.
-    #[arg(long)]
-    background_checkpoints: bool,
     /// Attach speculative decisions to the replay service's intentions.
     #[arg(long)]
     speculative: bool,
@@ -120,7 +117,6 @@ where
     S: AsyncFnOnce(&F) -> Result<()> + 'static,
 {
     let flags = FeatureFlags {
-        enable_background_replay_checkpoints: args.background_checkpoints,
         enable_speculative_decisions: args.speculative,
         enable_commit_buffering: !args.no_buffering,
         ..FeatureFlags::default()
