@@ -7,6 +7,7 @@
 
 use std::rc::Rc;
 
+use agentbus_api::ExtremelyUnsafeNoOpGate;
 use agentbus_core::AgentBusMetrics;
 use agentbus_core::AgentbusLogger;
 use agentbus_core::NoopLogger;
@@ -47,6 +48,8 @@ fn main(_fb: FacebookInit) -> Result<()> {
             Box::new(|| Ok(Rc::new(NoopMetrics) as Rc<dyn AgentBusMetrics>)),
             Box::new(|| Ok(Rc::new(NoopLogger) as Rc<dyn AgentbusLogger>)),
         );
-        factory.build_on(env, backend)
+        factory
+            .build_gated_on(env, backend, ExtremelyUnsafeNoOpGate)
+            .map(Into::into)
     })
 }

@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use agent_bus_proto_rust::agent_bus::*;
 use agentbus_api::AgentBus;
+use agentbus_api::ExtremelyUnsafeNoOpGate;
 use agentbus_api::pack_any;
 use agentbus_api::unpack_any;
 use agentbus_core::AgentBusMetrics;
@@ -110,7 +111,7 @@ where
         ParsedBackend::Other(_) => {}
     }
 
-    let bus = factory.build_on(env, backend)?;
+    let bus = factory.build_gated_on(env, backend, ExtremelyUnsafeNoOpGate)?;
     run(&bus, agent_bus_id, command).await
 }
 

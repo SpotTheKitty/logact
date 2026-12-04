@@ -16,7 +16,6 @@ use agentbus_conditional_write_space::FlaggedWriteOnceSpace;
 use agentbus_core::AgentBus;
 use agentbus_core::AgentBusMetrics;
 use agentbus_core::AgentbusLogger;
-use agentbus_core::ChanneledAgentBus;
 use agentbus_core::RealEnvironment;
 use agentbus_core::client::AgentBusClient;
 use agentbus_core::server_lib::ParsedBackend;
@@ -31,21 +30,23 @@ use channeled_svc_agentbus::ChanneledAgentBus as GatedAgentBus;
 
 /// Shared, type-erased metrics factory.
 ///
-/// The boxed callable keeps `build_on()` non-generic to avoid large per-closure
+/// The boxed callable keeps `build_with()` non-generic to avoid large per-closure
 /// AgentBus construction codegen.
 pub type MakeMetrics = Box<dyn Fn() -> Result<Rc<dyn AgentBusMetrics>> + 'static>;
 
 /// Shared, type-erased logger factory.
 pub type MakeLogger = Box<dyn Fn() -> Result<Rc<dyn AgentbusLogger>> + 'static>;
 
-/// Builds a type-erased `AgentBus` handle from a parsed backend.
+/// Builds an `AgentBus` behind a `channeled_svc` channel from a parsed backend.
 pub trait ChanneledAgentBusFactory: Sized {
-    /// Build the requested backend on `env` and its local executor.
-    fn build_on(
+    /// Build the requested backend on `env` behind a `channeled_svc`
+    /// `ChanneledAgentBus` that admits each operation through `gate`.
+    fn build_gated_on<G: RequestGate + 'static>(
         self,
         env: Rc<RealEnvironment>,
         backend: ParsedBackend,
-    ) -> Result<ChanneledAgentBus>;
+        gate: G,
+    ) -> Result<GatedAgentBus>;
 }
 
 /// Factory for OSS/core AgentBus backends.
@@ -70,17 +71,6 @@ impl CoreAgentBusFactory {
 }
 
 impl CoreAgentBusFactory {
-    /// Build the requested backend on `env` behind a `channeled_svc`
-    /// `ChanneledAgentBus` that admits each operation through `gate`.
-    pub fn build_gated_on<G: RequestGate + 'static>(
-        self,
-        env: Rc<RealEnvironment>,
-        backend: ParsedBackend,
-        gate: G,
-    ) -> Result<GatedAgentBus> {
-        self.build_with(env, backend, GatedChannel(gate))
-    }
-
     /// Build the requested backend on `env` and put it behind the channel
     /// `wrap` chooses.
     pub fn build_with<W: MigrationSwitchAgentBusWrapper>(
@@ -143,21 +133,21 @@ impl CoreAgentBusFactory {
 }
 
 impl ChanneledAgentBusFactory for CoreAgentBusFactory {
-    fn build_on(
+    fn build_gated_on<G: RequestGate + 'static>(
         self,
         env: Rc<RealEnvironment>,
         backend: ParsedBackend,
-    ) -> Result<ChanneledAgentBus> {
-        self.build_with(env, backend, LegacyChannel)
+        gate: G,
+    ) -> Result<GatedAgentBus> {
+        self.build_with(env, backend, GatedChannel(gate))
     }
 }
 
-/// Migration scaffolding: puts a backend that a factory built behind either
-/// the legacy channel or the gated `channeled_svc` channel while
-/// `enable_channeled_svc` rolls out.
+/// Migration scaffolding: puts a backend that a factory built behind the
+/// gated `channeled_svc` channel.
 ///
-/// TODO: remove this trait, `LegacyChannel` and `build_with` once only the
-/// gated channel remains.
+/// TODO: remove this trait and `build_with` now that only the gated channel
+/// remains.
 pub trait MigrationSwitchAgentBusWrapper {
     type Output;
 
@@ -197,17 +187,6 @@ impl<W: MigrationSwitchAgentBusWrapper> WriteOnceBusConsumer for WrapOn<W> {
     }
 }
 
-/// The legacy `ChanneledAgentBus`, as `build_on` returns.
-pub struct LegacyChannel;
-
-impl MigrationSwitchAgentBusWrapper for LegacyChannel {
-    type Output = ChanneledAgentBus;
-
-    fn wrap<T: AgentBus + 'static>(self, env: Rc<RealEnvironment>, bus: T) -> ChanneledAgentBus {
-        ChanneledAgentBus::new_on_environment(env, move || bus)
-    }
-}
-
 /// A `channeled_svc` `ChanneledAgentBus` that admits each operation through
 /// the gate.
 pub struct GatedChannel<G>(pub G);
@@ -225,6 +204,7 @@ mod tests {
     use std::cell::Cell;
 
     use agentbus_api::EligibilityGate;
+    use agentbus_api::ExtremelyUnsafeNoOpGate;
     use agentbus_api::FeatureFlags;
     use agentbus_api::RequestContext;
     use agentbus_core::AgentBus;
@@ -298,19 +278,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn build_on_serves_requests_on_the_callers_executor() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let bus = factory(&Rc::default())
-                    .build_on(Rc::new(RealEnvironment::new()), ParsedBackend::Memory)
-                    .unwrap();
-                bus.append(append()).await.unwrap();
-                assert_eq!(bus.poll(poll()).await.unwrap().entries.len(), 1);
-            })
-            .await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn build_gated_on_admits_requests_through_the_gate() {
         tokio::task::LocalSet::new()
             .run_until(async {
@@ -349,36 +316,22 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn both_channels_build_the_same_observable_backend() {
+    async fn build_gated_on_builds_one_observable_backend() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let dir = tempfile::tempdir().unwrap();
                 let path = dir.path().join("bus.db").display().to_string();
                 let env = Rc::new(RealEnvironment::new());
 
-                let gated_builds = Rc::default();
-                factory(&gated_builds)
-                    .build_gated_on(env.clone(), ParsedBackend::Sqlite(path.clone()), gate(&env))
+                let builds = Rc::default();
+                factory(&builds)
+                    .build_gated_on(env.clone(), ParsedBackend::Sqlite(path), gate(&env))
                     .unwrap()
                     .for_caller(alice())
                     .append(append())
                     .await
                     .expect("alice is eligible");
-
-                let legacy_builds = Rc::default();
-                let legacy = factory(&legacy_builds)
-                    .build_on(env, ParsedBackend::Sqlite(path))
-                    .unwrap();
-                assert_eq!(
-                    legacy.poll(poll()).await.unwrap().entries.len(),
-                    1,
-                    "the legacy channel should read what the gated channel wrote"
-                );
-                assert_eq!(
-                    gated_builds, legacy_builds,
-                    "both channels should observe the backend the same way"
-                );
-                assert_eq!(legacy_builds.get(), 2, "one metrics and one logger handle");
+                assert_eq!(builds.get(), 2, "one metrics and one logger handle");
             })
             .await;
     }
@@ -399,7 +352,11 @@ mod tests {
                         ..Default::default()
                     }));
                     let bus = factory(&Rc::default())
-                        .build_on(env, ParsedBackend::Sqlite(path.clone()))
+                        .build_gated_on(
+                            env,
+                            ParsedBackend::Sqlite(path.clone()),
+                            ExtremelyUnsafeNoOpGate,
+                        )
                         .unwrap();
                     assert_eq!(
                         bus.poll(poll()).await.unwrap().entries.len(),
@@ -435,7 +392,11 @@ mod tests {
                         ..Default::default()
                     }));
                     let bus = factory(&Rc::default())
-                        .build_on(env, ParsedBackend::Sqlite(path.clone()))
+                        .build_gated_on(
+                            env,
+                            ParsedBackend::Sqlite(path.clone()),
+                            ExtremelyUnsafeNoOpGate,
+                        )
                         .unwrap();
                     assert_eq!(
                         bus.poll(poll()).await.unwrap().entries.len(),
@@ -454,19 +415,14 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn unsupported_backends_fail_on_both_channels() {
+    async fn unsupported_backends_fail() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let env = Rc::new(RealEnvironment::new());
-                let backend = || ParsedBackend::Other("unknown://bus".to_owned());
+                let backend = ParsedBackend::Other("unknown://bus".to_owned());
                 assert!(
                     factory(&Rc::default())
-                        .build_on(env.clone(), backend())
-                        .is_err()
-                );
-                assert!(
-                    factory(&Rc::default())
-                        .build_gated_on(env.clone(), backend(), gate(&env))
+                        .build_gated_on(env.clone(), backend, gate(&env))
                         .is_err()
                 );
             })

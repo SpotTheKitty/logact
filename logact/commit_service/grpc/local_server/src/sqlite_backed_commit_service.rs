@@ -85,13 +85,18 @@ fn build_sqlite_backed_commit_service(
         SqliteStorage::open(path).context("failed to initialize CommitService storage")?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
         .context("failed to restrict LogAct database permissions")?;
-    let bus = CoreAgentBusFactory::new(
+    let bus: ChanneledAgentBus = CoreAgentBusFactory::new(
         None,
         Box::new(|| Ok(Rc::new(NoopMetrics) as Rc<dyn AgentBusMetrics>)),
         Box::new(|| Ok(Rc::new(NoopLogger) as Rc<dyn AgentbusLogger>)),
     )
-    .build_on(environment.clone(), ParsedBackend::Sqlite(path_string))
-    .context("failed to initialize AgentBus storage")?;
+    .build_gated_on(
+        environment.clone(),
+        ParsedBackend::Sqlite(path_string),
+        ExtremelyUnsafeNoOpGate,
+    )
+    .context("failed to initialize AgentBus storage")?
+    .into();
 
     let storage = Rc::new(storage);
     let observability = Observability {
