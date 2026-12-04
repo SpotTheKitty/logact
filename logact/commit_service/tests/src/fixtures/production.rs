@@ -8,25 +8,30 @@
 //! The commit service as production servers build it, with in-memory stand-ins
 //! for ZippyDB. Like the server, each replica reads the environment's feature
 //! flags to pick buffering, background checkpoints and speculative decisions,
-//! and runs behind `ChanneledCommitService`.
+//! and runs behind the `channeled_svc` `ChanneledCommitService`
+//! over a bus behind its own `channeled_svc` channel, with gates that admit
+//! every request.
 
 use std::rc::Rc;
 
 use agentbus_api::Environment;
+use agentbus_api::ExtremelyUnsafeNoOpGate;
 use agentbus_api::FeatureFlags;
 use agentbus_api::NoopLogger;
 use agentbus_api::RealEnvironment;
-use agentbus_tests::BusProductionShape;
+use agentbus_tests::fixtures::WriteOnceAgentBusGenericFixture;
+use agentbus_tests::fixtures::simtest::ChanneledSvcFixture;
+use agentbus_tests::write_once_space::fixtures::simtest::SpaceProductionShape;
 use anyhow::Context as _;
 use anyhow::Result;
 use conformance::TestConfig;
 use logact_commit_service_api::CommitSvc;
+use logact_commit_service_channeled::ChanneledCommitService;
 use logact_commit_service_common_engine::CachingStorage;
 use logact_commit_service_common_engine::DelegatingVoterFactory;
 use logact_commit_service_common_engine_tests::fixtures::EnvStorageFixture;
 use logact_commit_service_common_engine_tests::fixtures::ScopedStorageFixture;
 use logact_commit_service_core::BufferingCommitService;
-use logact_commit_service_core::ChanneledCommitService;
 use logact_commit_service_replay::BackgroundCheckpoints;
 use logact_commit_service_replay::CheckpointStore as _;
 use logact_commit_service_replay::ReplayCommitService;
@@ -42,25 +47,23 @@ use crate::fixtures::SimulatorFixture;
 use crate::fixtures::TestPolicyProvider;
 use crate::simulator::Simulator;
 
-type Bus = <BusProductionShape as ConformanceFixture>::Impl;
+/// [`agentbus_tests::BusProductionShape`] with each server's bus behind a
+/// `channeled_svc` channel.
+type BusFixture = ChanneledSvcFixture<WriteOnceAgentBusGenericFixture<SpaceProductionShape>>;
+type Bus = <BusFixture as ConformanceFixture>::Impl;
 type EngineStorage = <ScopedStorageFixture as ConformanceFixture>::Impl;
 type PolicyProvider = ObservableTestPolicyProvider;
 type PolicyController = <PolicyProvider as TestPolicyProvider>::Controller;
 type VoterFactory = DelegatingVoterFactory<NoopLogger, RealEnvironment>;
 
-/// This fixture builds the legacy channels, so it rejects the flags that select
-/// the `channeled_svc` channels instead of ignoring them.
-const LEGACY_CHANNELS_ONLY: &str = "CommitServiceProductionShape builds the legacy channels; \
-    it does not run with enable_channeled_svc or enable_eligibility_under_channel";
-
 /// Requests routed across replicas, as production routes them.
 pub type CommitServiceProductionShape = RandomRoutingFixture<FeatureFlagProductionFixture>;
 
-/// Each `create_impl` is one production server: a [`BusProductionShape`] bus
-/// stack, its own engine cache over the one shared scoped engine storage, and
-/// the service the simulator's feature flags select.
+/// Each `create_impl` is one production server: a [`BusFixture`] bus stack,
+/// its own engine cache over the one shared scoped engine storage, and the
+/// service the simulator's feature flags select.
 pub struct FeatureFlagProductionFixture {
-    bus_fixture: BusProductionShape,
+    bus_fixture: BusFixture,
     storage: Rc<EngineStorage>,
     policy: PolicyProvider,
     policy_controller: PolicyController,
@@ -74,12 +77,12 @@ fn channeled<S: CommitSvc + 'static>(
     buffering: bool,
     make_service: impl FnOnce(Bus) -> S + 'static,
 ) -> ChanneledCommitService<Bus> {
+    let service = make_service(bus.clone());
     if buffering {
-        ChanneledCommitService::new_on_environment(env, bus, move |bus| {
-            BufferingCommitService::new(make_service(bus))
-        })
+        let service = BufferingCommitService::new(service);
+        ChanneledCommitService::spawn_on(env, bus, service, ExtremelyUnsafeNoOpGate)
     } else {
-        ChanneledCommitService::new_on_environment(env, bus, make_service)
+        ChanneledCommitService::spawn_on(env, bus, service, ExtremelyUnsafeNoOpGate)
     }
 }
 
@@ -100,16 +103,12 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
             disable_direct_agentbus_appends: _,
             enable_leased_policy_reads: _,
             enable_policy_lease_keepalive: _,
-            enable_channeled_svc,
-            enable_eligibility_under_channel,
+            enable_channeled_svc: _,
+            enable_eligibility_under_channel: _,
             enable_wobusv2_simple_bigtailwindow: _,
             enable_wobusv2_windowed: _,
             enable_fenced_write_once_space: _,
         } = env.feature_flags();
-        assert!(
-            !enable_channeled_svc && !enable_eligibility_under_channel,
-            "{LEGACY_CHANNELS_ONLY}"
-        );
         let bus = self.bus_fixture.create_impl();
         let storage = self.storage.clone();
         let policy = self.policy.clone();
@@ -139,12 +138,7 @@ impl SimulatorFixture for FeatureFlagProductionFixture {
     }
 
     fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
-        let flags = simulator.feature_flags();
-        anyhow::ensure!(
-            !flags.enable_channeled_svc && !flags.enable_eligibility_under_channel,
-            "{LEGACY_CHANNELS_ONLY}: {flags:?}"
-        );
-        let bus_fixture = BusProductionShape::try_new_with_config(simulator, config)?;
+        let bus_fixture = BusFixture::try_new_with_config(simulator, config)?;
         let storage = ScopedStorageFixture::try_new_on_env(bus_fixture.get_env(), config)?;
         let (policy, policy_controller) = PolicyProvider::for_test(bus_fixture.get_env());
         Ok(Self {

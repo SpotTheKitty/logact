@@ -46,7 +46,6 @@ use crate::simulator::Simulator;
 
 pub mod buffering;
 pub mod buggy_stale_position;
-pub mod channeled;
 pub mod channeled_svc;
 pub mod grpc;
 pub mod inmem;
@@ -58,7 +57,6 @@ pub mod replay;
 
 pub use buffering::BufferingCommitServiceFixture;
 pub use buggy_stale_position::BuggyStalePositionCommitServiceFixture;
-pub use channeled::ChanneledCommitServiceFixture;
 pub use channeled_svc::ChanneledSvcCommitServiceFixture;
 pub use conformance::ConformanceFixture;
 pub use conformance::SimulatorFixture;

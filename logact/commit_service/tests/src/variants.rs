@@ -29,17 +29,8 @@ macro_rules! commit_service_fixtures {
         // The commit service as production builds it from the simulator's
         // feature flags; the defaults are production's.
         $cb!([$crate::fixtures::CommitServiceProductionShape, production_shape, sim] $(, $ctx)?);
-        // Channeled wrapper over the simple in-memory bus.
-        $cb!(
-            [
-                ChanneledCommitServiceFixture<$crate::fixtures::ReplayCommitServiceFixture<FaultInjectingFixture<SimpleMemoryFixture>, $crate::fixtures::SharedStorage>>,
-                channeled_replay_simple_memory,
-                sim
-            ]
-            $(, $ctx)?
-        );
-        // The same over the `channeled_svc` frontend, and in the production
-        // topology with the bus behind its own `channeled_svc` channel.
+        // The `channeled_svc` frontend over the simple in-memory bus, and in the
+        // production topology with the bus behind its own `channeled_svc` channel.
         $cb!(
             [
                 $crate::fixtures::ChanneledSvcCommitServiceFixture<$crate::fixtures::ReplayCommitServiceFixture<FaultInjectingFixture<SimpleMemoryFixture>, $crate::fixtures::SharedStorage>>,

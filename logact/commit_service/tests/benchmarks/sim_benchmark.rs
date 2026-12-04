@@ -27,7 +27,6 @@ use conformance::SimulatorFixture;
 use conformance::TestConfig;
 use conformance::run_sim_scenario;
 use conformance::try_new_fixture;
-use logact_commit_service_tests::fixtures::ChanneledCommitServiceFixture;
 use logact_commit_service_tests::fixtures::InMemCommitServiceFixture;
 use logact_commit_service_tests::fixtures::ObservableCommitServiceFixture;
 use logact_commit_service_tests::fixtures::RandomRoutingCommitServiceFixture;
