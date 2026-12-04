@@ -24,7 +24,6 @@
 macro_rules! agentbus_fixtures {
     ($cb:path $(, $ctx:tt)?) => {
         $cb!([$crate::fixtures::simtest::BusSimpleMemory, bus_simple_memory, sim] $(, $ctx)?);
-        $cb!([$crate::fixtures::simtest::BusChanneled, bus_channeled_agentbus, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::BusChanneledSvc, bus_channeled_svc, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::BusChained, bus_chained_agentbus, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::SpaceInMemory, bus_write_once_in_memory, sim] $(, $ctx)?);

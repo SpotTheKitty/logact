@@ -8,13 +8,14 @@
 use std::net::SocketAddr;
 use std::rc::Rc;
 
+use agentbus_api::ExtremelyUnsafeNoOpGate;
 use agentbus_api::environment::RealEnvironment;
 use agentbus_core::AgentBusHandler;
 use agentbus_core::AgentBusServiceServer;
-use agentbus_core::ChanneledAgentBus;
 use agentbus_core::client::AgentBusClient;
 use agentbus_simple::InMemoryAgentBus;
 use anyhow::Result;
+use channeled_svc_agentbus::ChanneledAgentBus;
 use conformance::ConformanceFixture;
 use fbinit::FacebookInit;
 use tokio::net::TcpListener;
@@ -95,8 +96,8 @@ async fn create_test_grpc_server(
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let bus = InMemoryAgentBus::new(env.clone());
-    let bus = ChanneledAgentBus::new_on_environment(env, move || bus);
-    let handler = AgentBusHandler::new(bus);
+    let bus = ChanneledAgentBus::spawn_on(env, bus, ExtremelyUnsafeNoOpGate);
+    let handler = AgentBusHandler::new(bus.into());
 
     let service = AgentBusServiceServer::new(handler);
 

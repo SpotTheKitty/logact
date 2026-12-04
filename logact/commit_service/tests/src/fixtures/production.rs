@@ -19,9 +19,7 @@ use agentbus_api::ExtremelyUnsafeNoOpGate;
 use agentbus_api::FeatureFlags;
 use agentbus_api::NoopLogger;
 use agentbus_api::RealEnvironment;
-use agentbus_tests::fixtures::WriteOnceAgentBusGenericFixture;
-use agentbus_tests::fixtures::simtest::ChanneledSvcFixture;
-use agentbus_tests::write_once_space::fixtures::simtest::SpaceProductionShape;
+use agentbus_tests::BusProductionShape;
 use anyhow::Context as _;
 use anyhow::Result;
 use conformance::TestConfig;
@@ -47,10 +45,7 @@ use crate::fixtures::SimulatorFixture;
 use crate::fixtures::TestPolicyProvider;
 use crate::simulator::Simulator;
 
-/// [`agentbus_tests::BusProductionShape`] with each server's bus behind a
-/// `channeled_svc` channel.
-type BusFixture = ChanneledSvcFixture<WriteOnceAgentBusGenericFixture<SpaceProductionShape>>;
-type Bus = <BusFixture as ConformanceFixture>::Impl;
+type Bus = <BusProductionShape as ConformanceFixture>::Impl;
 type EngineStorage = <ScopedStorageFixture as ConformanceFixture>::Impl;
 type PolicyProvider = ObservableTestPolicyProvider;
 type PolicyController = <PolicyProvider as TestPolicyProvider>::Controller;
@@ -59,11 +54,11 @@ type VoterFactory = DelegatingVoterFactory<NoopLogger, RealEnvironment>;
 /// Requests routed across replicas, as production routes them.
 pub type CommitServiceProductionShape = RandomRoutingFixture<FeatureFlagProductionFixture>;
 
-/// Each `create_impl` is one production server: a [`BusFixture`] bus stack,
-/// its own engine cache over the one shared scoped engine storage, and the
-/// service the simulator's feature flags select.
+/// Each `create_impl` is one production server: a [`BusProductionShape`] bus
+/// stack, its own engine cache over the one shared scoped engine storage, and
+/// the service the simulator's feature flags select.
 pub struct FeatureFlagProductionFixture {
-    bus_fixture: BusFixture,
+    bus_fixture: BusProductionShape,
     storage: Rc<EngineStorage>,
     policy: PolicyProvider,
     policy_controller: PolicyController,
@@ -138,7 +133,7 @@ impl SimulatorFixture for FeatureFlagProductionFixture {
     }
 
     fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
-        let bus_fixture = BusFixture::try_new_with_config(simulator, config)?;
+        let bus_fixture = BusProductionShape::try_new_with_config(simulator, config)?;
         let storage = ScopedStorageFixture::try_new_on_env(bus_fixture.get_env(), config)?;
         let (policy, policy_controller) = PolicyProvider::for_test(bus_fixture.get_env());
         Ok(Self {

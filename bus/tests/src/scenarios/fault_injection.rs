@@ -40,7 +40,7 @@ mod defs {
     // No faults: append succeeds and commits. Pinned to the bare base fault
     // fixtures (whose `SimulatorFixture::new` is zero-fault).
     #[scenario_for(agentbus_tests::BusSimpleMemory, suffix = bus_simple_memory, sim_only)]
-    #[scenario_for(agentbus_tests::BusChanneled, suffix = bus_channeled, sim_only)]
+    #[scenario_for(agentbus_tests::BusChanneledSvc, suffix = bus_channeled_svc, sim_only)]
     #[scenario_for(agentbus_tests::BusChained, suffix = bus_chained, sim_only)]
     #[scenario_for(agentbus_tests::SpaceInMemory, suffix = space_in_memory, sim_only)]
     #[scenario_for(agentbus_tests::SpaceInMemoryV2, suffix = space_in_memory_v2, sim_only)]
@@ -104,7 +104,7 @@ mod defs {
 
     // Every append is lost: no success, no commit.
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusSimpleMemory, agentbus_tests::Lost>, suffix = bus_simple_memory, sim_only)]
-    #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChanneled, agentbus_tests::Lost>, suffix = bus_channeled, sim_only)]
+    #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChanneledSvc, agentbus_tests::Lost>, suffix = bus_channeled_svc, sim_only)]
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChained, agentbus_tests::Lost>, suffix = bus_chained, sim_only)]
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::SpaceInMemory, agentbus_tests::Lost>, suffix = space_in_memory, sim_only)]
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::SpaceInMemoryV2, agentbus_tests::Lost>, suffix = space_in_memory_v2, sim_only)]
@@ -131,7 +131,7 @@ mod defs {
 
     // Every append commits but returns an error.
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusSimpleMemory, agentbus_tests::CommitThenError>, suffix = bus_simple_memory, sim_only)]
-    #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChanneled, agentbus_tests::CommitThenError>, suffix = bus_channeled, sim_only)]
+    #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChanneledSvc, agentbus_tests::CommitThenError>, suffix = bus_channeled_svc, sim_only)]
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChained, agentbus_tests::CommitThenError>, suffix = bus_chained, sim_only)]
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::SpaceInMemory, agentbus_tests::CommitThenError>, suffix = space_in_memory, sim_only)]
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::SpaceInMemoryV2, agentbus_tests::CommitThenError>, suffix = space_in_memory_v2, sim_only)]
@@ -158,7 +158,7 @@ mod defs {
 
     // Every append returns an error but later commits.
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusSimpleMemory, agentbus_tests::ErrorThenCommit>, suffix = bus_simple_memory, sim_only)]
-    #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChanneled, agentbus_tests::ErrorThenCommit>, suffix = bus_channeled, sim_only)]
+    #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChanneledSvc, agentbus_tests::ErrorThenCommit>, suffix = bus_channeled_svc, sim_only)]
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChained, agentbus_tests::ErrorThenCommit>, suffix = bus_chained, sim_only)]
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::SpaceInMemory, agentbus_tests::ErrorThenCommit>, suffix = space_in_memory, sim_only)]
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::SpaceInMemoryV2, agentbus_tests::ErrorThenCommit>, suffix = space_in_memory_v2, sim_only)]
@@ -185,7 +185,7 @@ mod defs {
 
     // Mixed faults at the bus layer: all 16 orderings are legal.
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusSimpleMemory, agentbus_tests::Mixed>, suffix = bus_simple_memory, sim_only)]
-    #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChanneled, agentbus_tests::Mixed>, suffix = bus_channeled, sim_only)]
+    #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChanneledSvc, agentbus_tests::Mixed>, suffix = bus_channeled_svc, sim_only)]
     #[scenario_for(agentbus_tests::FaultFixture<agentbus_tests::BusChained, agentbus_tests::Mixed>, suffix = bus_chained, sim_only)]
     pub async fn run_fi_permutations_bus<F>(fixture: &F) -> Result<()>
     where

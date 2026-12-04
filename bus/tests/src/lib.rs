@@ -31,7 +31,7 @@ pub mod fixtures;
 // pins in `scenarios/fault_injection.rs` can name them as `agentbus_tests::FaultFixture`
 // etc. rather than the full `agentbus_tests::fixtures::simtest::` path.
 pub use fixtures::simtest::BusChained;
-pub use fixtures::simtest::BusChanneled;
+pub use fixtures::simtest::BusChanneledSvc;
 pub use fixtures::simtest::BusProductionShape;
 pub use fixtures::simtest::BusSimpleMemory;
 pub use fixtures::simtest::CommitThenError;

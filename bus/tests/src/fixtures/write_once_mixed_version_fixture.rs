@@ -13,13 +13,14 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use agentbus_api::AgentBus;
+use agentbus_api::ExtremelyUnsafeNoOpGate;
 use agentbus_api::environment::Environment;
-use agentbus_core::ChanneledAgentBus;
 use agentbus_writeonce::Sequencer;
 use agentbus_writeonce::WindowedSequencer;
 use agentbus_writeonce::WriteOnceBusConsumer;
 use agentbus_writeonce::WriteOnceBusVersion;
 use anyhow::Result;
+use channeled_svc_agentbus::ChanneledAgentBus;
 use conformance::ConformanceFixture;
 use conformance::TestConfig;
 
@@ -50,7 +51,8 @@ impl VersionPair for SimpleBigTailWindowAndWindowed {
 }
 
 /// Each `create_impl` builds the next of `P`'s versions, in turn, over the
-/// shared space, behind a `ChanneledAgentBus` as servers serve it.
+/// shared space, behind a `channeled_svc` `ChanneledAgentBus` as servers serve
+/// it.
 pub struct WriteOnceMixedVersionFixture<WOF, P> {
     space_fixture: Rc<WOF>,
     created: Cell<usize>,
@@ -123,6 +125,6 @@ impl<E: Environment + 'static> WriteOnceBusConsumer for Channeled<E> {
     type Output = ChanneledAgentBus;
 
     fn consume<B: AgentBus + 'static>(self, bus: B) -> ChanneledAgentBus {
-        ChanneledAgentBus::new_on_environment(self.0, move || bus)
+        ChanneledAgentBus::spawn_on(self.0, bus, ExtremelyUnsafeNoOpGate)
     }
 }

@@ -18,7 +18,6 @@ use agentbus_api::NoopLogger;
 use agentbus_api::NoopMetrics;
 use agentbus_api::WriteOnceSpace;
 use agentbus_api::metrics::AgentBusMetrics;
-use agentbus_core::ChanneledAgentBus;
 use agentbus_observable::ObservableAgentBus;
 use agentbus_simple::InMemoryAgentBus;
 use agentbus_writeonce::ObservableWriteOnceSpace;
@@ -174,51 +173,8 @@ impl SimulatorFixture for SimpleMemoryFixture {
 
 impl TailWindowFixture for SimpleMemoryFixture {}
 
-/// Fixture for testing ChanneledAgentBus (wrapper around InMemoryAgentBus)
-pub struct ChanneledAgentBusFixture {
-    agentbus: Backend<ChanneledAgentBus>,
-    env: Rc<Simulator>,
-}
-
-impl ConformanceFixture for ChanneledAgentBusFixture {
-    type Env = Simulator;
-    type Impl = Backend<ChanneledAgentBus>;
-
-    fn get_env(&self) -> Rc<Self::Env> {
-        self.env.clone()
-    }
-
-    fn create_impl(&self) -> Self::Impl {
-        // self.agentbus is a wrapper around a channel sender; the sender is cloned here. The
-        // receiver and backend state are owned by the `run()` task in the simulator.
-        self.agentbus.clone()
-    }
-}
-
-impl SimulatorFixture for ChanneledAgentBusFixture {
-    fn new(simulator: Simulator) -> Self {
-        Self::try_new_with_config(simulator, &TestConfig::default())
-            .expect("the default config should be valid")
-    }
-
-    fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
-        let ttl = config.ttl;
-        let env = Rc::new(simulator);
-        let worker_env = env.clone();
-        let agentbus = ChanneledAgentBus::new_on_environment(env.clone(), move || {
-            in_memory_agentbus(worker_env.clone(), ttl)
-        });
-        Ok(Self {
-            agentbus: backend(agentbus, &env, config),
-            env,
-        })
-    }
-}
-
-impl TailWindowFixture for ChanneledAgentBusFixture {}
-
 /// Runs each of another AgentBus fixture's buses behind its own
-/// `channeled_svc` `ChanneledAgentBus`.
+/// `channeled_svc` `ChanneledAgentBus`, as each production server does.
 pub struct ChanneledSvcFixture<F> {
     inner: F,
 }
@@ -266,56 +222,6 @@ where
 {
     fn tail_window_size(&self) -> u64 {
         self.inner.tail_window_size()
-    }
-}
-
-/// Runs each of another AgentBus fixture's buses behind its own
-/// `ChanneledAgentBus`, as each production server does.
-pub struct ChanneledFixture<F> {
-    inner: Rc<F>,
-}
-
-impl<F> ConformanceFixture for ChanneledFixture<F>
-where
-    F: ConformanceFixture<Env = Simulator, Impl: agentbus_api::AgentBus + 'static> + 'static,
-{
-    type Env = Simulator;
-    type Impl = ChanneledAgentBus;
-
-    fn get_env(&self) -> Rc<Self::Env> {
-        self.inner.get_env()
-    }
-
-    fn create_impl(&self) -> Self::Impl {
-        let inner = self.inner.clone();
-        ChanneledAgentBus::new_on_environment(self.inner.get_env(), move || inner.create_impl())
-    }
-}
-
-impl<F> TailWindowFixture for ChanneledFixture<F>
-where
-    F: TailWindowFixture<Env = Simulator> + 'static,
-{
-    fn tail_window_size(&self) -> u64 {
-        self.inner.tail_window_size()
-    }
-}
-
-impl<F> SimulatorFixture for ChanneledFixture<F>
-where
-    F: SimulatorFixture
-        + ConformanceFixture<Env = Simulator, Impl: agentbus_api::AgentBus + 'static>
-        + 'static,
-{
-    fn new(simulator: Simulator) -> Self {
-        Self::try_new_with_config(simulator, &TestConfig::default())
-            .expect("the default config should be valid")
-    }
-
-    fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
-        Ok(Self {
-            inner: Rc::new(F::try_new_with_config(simulator, config)?),
-        })
     }
 }
 
@@ -645,7 +551,6 @@ impl<F: ConformanceFixture, M> ConformanceFixture for FaultFixture<F, M> {
 // space-level faults are injected below the bus at the WriteOnceSpace layer (which
 // preserves per-client FIFO).
 pub type BusSimpleMemory = FaultInjectingFixture<SimpleMemoryFixture>;
-pub type BusChanneled = FaultInjectingFixture<ChanneledAgentBusFixture>;
 pub type BusChanneledSvc = FaultInjectingFixture<ChanneledSvcFixture<SimpleMemoryFixture>>;
 pub type BusChained = FaultInjectingFixture<ChainedAgentBusFixture>;
 pub type SpaceInMemory = WriteOnceAgentBusGenericFixture<
@@ -660,13 +565,13 @@ pub type SpaceChanneled = WriteOnceAgentBusGenericFixture<
     FaultInjectingWriteOnceSpaceFixture<ChanneledWriteOnceSpaceFixture>,
 >;
 /// The AgentBus each production server builds over ZippyDB, with an in-memory
-/// conditional-write space in place of ZippyDB: `ChanneledAgentBus` over
-/// `WriteOnceAgentBus` over a [`SpaceProductionShape`]. Each `create_impl` is a
+/// conditional-write space in place of ZippyDB: a `channeled_svc`
+/// `ChanneledAgentBus` over `WriteOnceAgentBus` over a [`SpaceProductionShape`]. Each `create_impl` is a
 /// separate server's stack; only the space is shared. Latency is injected at the
 /// space, and `retry` retries above the adapter. The observability wrappers
 /// production adds are left out.
 pub type BusProductionShape =
-    ChanneledFixture<WriteOnceAgentBusGenericFixture<SpaceProductionShape>>;
+    ChanneledSvcFixture<WriteOnceAgentBusGenericFixture<SpaceProductionShape>>;
 pub type SpaceAmbiguousWriteEmpty = WriteOnceAgentBusGenericFixture<
     AmbiguousOnceWriteOnceSpaceFixture<InMemoryWriteOnceSpaceFixture, false>,
 >;
