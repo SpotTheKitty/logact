@@ -96,8 +96,6 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
             enable_commit_buffering: buffering,
             enable_leased_policy_reads: _,
             enable_policy_lease_keepalive: _,
-            enable_wobusv2_simple_bigtailwindow: _,
-            enable_wobusv2_windowed: _,
             enable_fenced_write_once_space: _,
         } = env.feature_flags();
         let bus = self.bus_fixture.create_impl();

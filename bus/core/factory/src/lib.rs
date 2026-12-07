@@ -11,9 +11,7 @@ use std::time::Duration;
 
 use agentbus_api::RequestGate;
 use agentbus_api::WriteOnceSpace;
-use agentbus_api::environment::Environment;
 use agentbus_conditional_write_space::FlaggedWriteOnceSpace;
-use agentbus_core::AgentBus;
 use agentbus_core::AgentBusMetrics;
 use agentbus_core::AgentbusLogger;
 use agentbus_core::RealEnvironment;
@@ -23,8 +21,8 @@ use agentbus_sqlite::SqliteConditionalWriteSpace;
 use agentbus_sqlite::SqliteDb;
 use agentbus_writeonce::InMemoryWriteOnceSpace;
 use agentbus_writeonce::ObservableWriteOnceSpace;
-use agentbus_writeonce::WriteOnceBusConsumer;
-use agentbus_writeonce::WriteOnceBusVersion;
+use agentbus_writeonce::WindowedSequencer;
+use agentbus_writeonce::WriteOnceAgentBusV2;
 use anyhow::Result;
 use channeled_svc_agentbus::ChanneledAgentBus as GatedAgentBus;
 
@@ -134,9 +132,8 @@ impl ChanneledAgentBusFactory for CoreAgentBusFactory {
     }
 }
 
-/// Builds the write-once bus `env`'s feature flags select over `space` behind a
-/// `channeled_svc` `ChanneledAgentBus` that admits each operation through
-/// `gate`.
+/// Builds a write-once bus over `space` behind a `channeled_svc`
+/// `ChanneledAgentBus` that admits each operation through `gate`.
 pub fn build_write_once_bus<S, G>(
     space: S,
     env: Rc<RealEnvironment>,
@@ -147,25 +144,12 @@ where
     S: WriteOnceSpace + Clone + 'static,
     G: RequestGate + 'static,
 {
-    WriteOnceBusVersion::from_feature_flags(&env.feature_flags()).build(
+    let bus = WriteOnceAgentBusV2::<_, _, WindowedSequencer>::new(
         space,
         env.clone(),
         blocking_poll_interval,
-        GatedOn { env, gate },
-    )
-}
-
-struct GatedOn<G> {
-    env: Rc<RealEnvironment>,
-    gate: G,
-}
-
-impl<G: RequestGate + 'static> WriteOnceBusConsumer for GatedOn<G> {
-    type Output = GatedAgentBus;
-
-    fn consume<B: AgentBus + 'static>(self, bus: B) -> GatedAgentBus {
-        GatedAgentBus::spawn_on(self.env, bus, self.gate)
-    }
+    );
+    GatedAgentBus::spawn_on(env, bus, gate)
 }
 
 #[cfg(test)]
@@ -301,39 +285,6 @@ mod tests {
                     .await
                     .expect("alice is eligible");
                 assert_eq!(builds.get(), 2, "one metrics and one logger handle");
-            })
-            .await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn write_once_flags_read_each_others_appends() {
-        tokio::task::LocalSet::new()
-            .run_until(async {
-                let dir = tempfile::tempdir().unwrap();
-                let path = dir.path().join("bus.db").display().to_string();
-                let stages = [(false, false), (true, false), (true, true)];
-                for (earlier, (enable_wobusv2_simple_bigtailwindow, enable_wobusv2_windowed)) in
-                    stages.into_iter().enumerate()
-                {
-                    let env = Rc::new(RealEnvironment::with_feature_flags(FeatureFlags {
-                        enable_wobusv2_simple_bigtailwindow,
-                        enable_wobusv2_windowed,
-                        ..Default::default()
-                    }));
-                    let bus = factory(&Rc::default())
-                        .build_gated_on(
-                            env,
-                            ParsedBackend::Sqlite(path.clone()),
-                            ExtremelyUnsafeNoOpGate,
-                        )
-                        .unwrap();
-                    assert_eq!(
-                        bus.poll(poll()).await.unwrap().entries.len(),
-                        earlier,
-                        "stage {earlier} should read every earlier stage's append"
-                    );
-                    bus.append(append()).await.unwrap();
-                }
             })
             .await;
     }

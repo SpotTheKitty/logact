@@ -21,14 +21,6 @@ pub struct FeatureFlags {
     pub enable_leased_policy_reads: bool,
     /// Poll the commit-service policy register in the background to renew its lease as it expires.
     pub enable_policy_lease_keepalive: bool,
-    /// Serve write-once buses with `WriteOnceAgentBusV2` and `SimpleSequencer`,
-    /// looking for the tail as far back as `WindowedSequencer` (8 positions).
-    pub enable_wobusv2_simple_bigtailwindow: bool,
-    /// Serve write-once buses with `WriteOnceAgentBusV2` and `WindowedSequencer`
-    /// (8 positions). Overrides `enable_wobusv2_simple_bigtailwindow`. Enable it
-    /// on a bus only once every server of that bus runs
-    /// `enable_wobusv2_simple_bigtailwindow`.
-    pub enable_wobusv2_windowed: bool,
     /// Write write-once buses through `FencedWriteOnceSpace`.
     pub enable_fenced_write_once_space: bool,
 }
@@ -40,8 +32,6 @@ impl Default for FeatureFlags {
             enable_commit_buffering: true,
             enable_leased_policy_reads: false,
             enable_policy_lease_keepalive: false,
-            enable_wobusv2_simple_bigtailwindow: false,
-            enable_wobusv2_windowed: false,
             enable_fenced_write_once_space: false,
         }
     }
