@@ -364,6 +364,21 @@ fn print_entry(entry: &BusEntry) {
                 } else {
                     println!("<unknown>");
                 }
+                if let Some(ref speculation) = intention.speculative_decision {
+                    let (colored_tag, colored_reason) = if speculation.approved {
+                        (
+                            "SPECULATIVE_DECISION:".bright_green(),
+                            speculation.reason.bright_green(),
+                        )
+                    } else {
+                        ("SPECULATIVE_DECISION:".red(), speculation.reason.red())
+                    };
+                    println!(
+                        "\t{} approved={}, policy_version={}",
+                        colored_tag, speculation.approved, speculation.policy_version
+                    );
+                    println!("\tReason: {}", colored_reason);
+                }
             }
             Some(payload::Payload::Vote(vote)) => {
                 if let Some(ref vote_type) = vote.abstract_vote {

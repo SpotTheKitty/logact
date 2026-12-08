@@ -31,7 +31,8 @@ If the command returns 200 entries, continue from the position after the last
 entry until a page contains fewer than 200 entries.
 
 Correlate `vote`, `commit`, and `abort` entries with their `intention` using
-`intention_id`. Use `agent_input`, `action_output`, and `agent_output` for the
-surrounding prompt, tool result, and turn output. Report the relevant sequence
-and exact denial or error reasons without dumping full payloads unless the user
-asks for raw output.
+`intention_id`. An `intention` with a `speculative_decision` and no matching
+`commit` or `abort` was decided by that speculation. Use `agent_input`,
+`action_output`, and `agent_output` for the surrounding prompt, tool result,
+and turn output. Report the relevant sequence and exact denial or error reasons
+without dumping full payloads unless the user asks for raw output.
