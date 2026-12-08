@@ -65,9 +65,6 @@ struct Args {
     max_iterations: Option<usize>,
     #[arg(long)]
     ttl_ms: Option<u64>,
-    /// Attach speculative decisions to the replay service's intentions.
-    #[arg(long)]
-    speculative: bool,
     /// Don't serialize commit intentions per bus.
     #[arg(long)]
     no_buffering: bool,
@@ -117,7 +114,6 @@ where
     S: AsyncFnOnce(&F) -> Result<()> + 'static,
 {
     let flags = FeatureFlags {
-        enable_speculative_decisions: args.speculative,
         enable_commit_buffering: !args.no_buffering,
         ..FeatureFlags::default()
     };

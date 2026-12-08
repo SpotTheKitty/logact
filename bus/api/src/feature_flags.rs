@@ -10,10 +10,6 @@
 /// Feature flags for AgentBus and commit-service components.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FeatureFlags {
-    /// Attach a speculative decision to the replay commit service's intentions
-    /// under `ON_BY_DEFAULT` and `OFF_BY_DEFAULT`. Reading correct speculations is
-    /// always on.
-    pub enable_speculative_decisions: bool,
     /// Serialize commit intentions per bus.
     pub enable_commit_buffering: bool,
     /// Poll the commit-service policy register in the background to renew its lease as it expires.
@@ -25,7 +21,6 @@ pub struct FeatureFlags {
 impl Default for FeatureFlags {
     fn default() -> Self {
         Self {
-            enable_speculative_decisions: false,
             enable_commit_buffering: true,
             enable_policy_lease_keepalive: false,
             enable_fenced_write_once_space: false,
