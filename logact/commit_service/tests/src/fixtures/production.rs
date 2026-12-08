@@ -93,7 +93,6 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
         let env = self.get_env();
         let FeatureFlags {
             enable_commit_buffering: buffering,
-            enable_policy_lease_keepalive: _,
             enable_fenced_write_once_space: _,
         } = env.feature_flags();
         let bus = self.bus_fixture.create_impl();
