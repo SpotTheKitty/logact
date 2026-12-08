@@ -16,9 +16,6 @@ pub struct FeatureFlags {
     pub enable_speculative_decisions: bool,
     /// Serialize commit intentions per bus.
     pub enable_commit_buffering: bool,
-    /// Serve commit-service policy reads from a lease over the policy register
-    /// instead of reading the register on every commit.
-    pub enable_leased_policy_reads: bool,
     /// Poll the commit-service policy register in the background to renew its lease as it expires.
     pub enable_policy_lease_keepalive: bool,
     /// Write write-once buses through `FencedWriteOnceSpace`.
@@ -30,7 +27,6 @@ impl Default for FeatureFlags {
         Self {
             enable_speculative_decisions: false,
             enable_commit_buffering: true,
-            enable_leased_policy_reads: false,
             enable_policy_lease_keepalive: false,
             enable_fenced_write_once_space: false,
         }

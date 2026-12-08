@@ -95,7 +95,6 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
         let FeatureFlags {
             enable_speculative_decisions: speculative,
             enable_commit_buffering: buffering,
-            enable_leased_policy_reads: _,
             enable_policy_lease_keepalive: _,
             enable_fenced_write_once_space: _,
         } = env.feature_flags();
