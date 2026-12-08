@@ -23,7 +23,7 @@ use agentbus_simple::InMemoryAgentBus;
 use agentbus_writeonce::ObservableWriteOnceSpace;
 use agentbus_writeonce::Sequencer;
 use agentbus_writeonce::WindowedSequencer;
-use agentbus_writeonce::WriteOnceAgentBus;
+use agentbus_writeonce::WriteOnceAgentBusV2;
 use anyhow::Result;
 use channeled_svc_agentbus::ChanneledAgentBus as ChanneledSvcAgentBus;
 use conformance::ConformanceFixture;
@@ -32,7 +32,6 @@ use rand::distr::Uniform;
 
 use super::SimulatorFixture;
 use super::TailWindowFixture;
-use super::WriteOnceAgentBusGenericFixture;
 use super::WriteOnceAgentBusV2GenericFixture;
 use crate::common::fault_config::FaultConfig;
 use crate::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture;
@@ -68,12 +67,13 @@ impl<const CACHE_CAPACITY: usize> ConformanceFixture
     for InMemoryWriteOnceAgentBusFixture<CACHE_CAPACITY>
 {
     type Env = Simulator;
-    type Impl = WriteOnceAgentBus<
+    type Impl = WriteOnceAgentBusV2<
         ObservableWriteOnceSpace<
             <InMemoryWriteOnceSpaceFixture as ConformanceFixture>::Impl,
             Simulator,
         >,
         Simulator,
+        WindowedSequencer,
     >;
 
     fn get_env(&self) -> Rc<Self::Env> {
@@ -88,7 +88,7 @@ impl<const CACHE_CAPACITY: usize> ConformanceFixture
             Rc::new(NoopLogger),
             environment.clone(),
         );
-        WriteOnceAgentBus::new_with_cache_capacity(
+        WriteOnceAgentBusV2::new_with_cache_capacity(
             space,
             environment,
             None,
@@ -406,7 +406,7 @@ pub type ChainedAgentBusBuggyPollFixture = ChainedAgentBusGenericFixture<1>;
 
 /// Fault fixtures constructible with an explicit [`FaultConfig`], so [`FaultFixture`]
 /// can bake a config generically over both the bus-level ([`FaultInjectingFixture`])
-/// and space-level ([`WriteOnceAgentBusGenericFixture`] over
+/// and space-level ([`WriteOnceAgentBusV2GenericFixture`] over
 /// [`FaultInjectingWriteOnceSpaceFixture`]) families.
 pub trait WithFaultConfig: Sized {
     fn with_fault_config(simulator: Simulator, config: FaultConfig) -> Self;
@@ -419,30 +419,6 @@ where
 {
     fn with_fault_config(simulator: Simulator, config: FaultConfig) -> Self {
         Self::new_with_config(simulator, config)
-    }
-}
-
-impl<F> WithFaultConfig for WriteOnceAgentBusGenericFixture<FaultInjectingWriteOnceSpaceFixture<F>>
-where
-    F: ConformanceFixture<Env = Simulator, Impl: WriteOnceSpace> + SimulatorFixture + 'static,
-    F::Impl: Clone + 'static,
-{
-    fn with_fault_config(simulator: Simulator, config: FaultConfig) -> Self {
-        Self::new_with_config(simulator, config)
-    }
-}
-
-impl<F> WithFaultConfig
-    for WriteOnceAgentBusGenericFixture<
-        CachingWriteOnceSpaceFixture<FaultInjectingWriteOnceSpaceFixture<F>>,
-    >
-where
-    F: ConformanceFixture<Env = Simulator, Impl: WriteOnceSpace> + SimulatorFixture + 'static,
-    F::Impl: Clone + 'static,
-{
-    fn with_fault_config(simulator: Simulator, config: FaultConfig) -> Self {
-        let inner = FaultInjectingWriteOnceSpaceFixture::<F>::new_with_config(simulator, config);
-        Self::new(Rc::new(CachingWriteOnceSpaceFixture::from_fixture(inner)))
     }
 }
 
@@ -550,31 +526,14 @@ impl<F: ConformanceFixture, M> ConformanceFixture for FaultFixture<F, M> {
 pub type BusSimpleMemory = FaultInjectingFixture<SimpleMemoryFixture>;
 pub type BusChanneledSvc = FaultInjectingFixture<ChanneledSvcFixture<SimpleMemoryFixture>>;
 pub type BusChained = FaultInjectingFixture<ChainedAgentBusFixture>;
-pub type SpaceInMemory = WriteOnceAgentBusGenericFixture<
-    FaultInjectingWriteOnceSpaceFixture<InMemoryWriteOnceSpaceFixture>,
->;
-pub type SpaceCaching = WriteOnceAgentBusGenericFixture<
-    CachingWriteOnceSpaceFixture<
-        FaultInjectingWriteOnceSpaceFixture<InMemoryWriteOnceSpaceFixture>,
-    >,
->;
-pub type SpaceChanneled = WriteOnceAgentBusGenericFixture<
-    FaultInjectingWriteOnceSpaceFixture<ChanneledWriteOnceSpaceFixture>,
->;
 /// The AgentBus each production server builds over ZippyDB, with an in-memory
 /// conditional-write space in place of ZippyDB: a `channeled_svc`
-/// `ChanneledAgentBus` over `WriteOnceAgentBus` over a [`SpaceProductionShape`]. Each `create_impl` is a
+/// `ChanneledAgentBus` over `WriteOnceAgentBusV2` with `WindowedSequencer` over a [`SpaceProductionShape`]. Each `create_impl` is a
 /// separate server's stack; only the space is shared. Latency is injected at the
 /// space, and `retry` retries above the adapter. The observability wrappers
 /// production adds are left out.
 pub type BusProductionShape =
-    ChanneledSvcFixture<WriteOnceAgentBusGenericFixture<SpaceProductionShape>>;
-pub type SpaceAmbiguousWriteEmpty = WriteOnceAgentBusGenericFixture<
-    AmbiguousOnceWriteOnceSpaceFixture<InMemoryWriteOnceSpaceFixture, false>,
->;
-pub type SpaceAmbiguousWriteOccupied = WriteOnceAgentBusGenericFixture<
-    AmbiguousOnceWriteOnceSpaceFixture<InMemoryWriteOnceSpaceFixture, true>,
->;
+    ChanneledSvcFixture<WriteOnceAgentBusV2GenericFixture<SpaceProductionShape, WindowedSequencer>>;
 pub type SpaceInMemoryV2 = WriteOnceAgentBusV2GenericFixture<
     FaultInjectingWriteOnceSpaceFixture<InMemoryWriteOnceSpaceFixture>,
 >;
@@ -616,9 +575,6 @@ pub type SpaceAmbiguousWriteOccupiedV2Windowed = WriteOnceAgentBusV2GenericFixtu
 >;
 
 /// Write-once buses over fenced conditional storage, with durable test outcomes.
-pub type SpaceFenced = WriteOnceAgentBusGenericFixture<
-    FencedWriteOnceSpaceFixture<InMemoryConditionalWriteSpaceFixture>,
->;
 pub type SpaceFencedV2 = WriteOnceAgentBusV2GenericFixture<
     FencedWriteOnceSpaceFixture<InMemoryConditionalWriteSpaceFixture>,
 >;

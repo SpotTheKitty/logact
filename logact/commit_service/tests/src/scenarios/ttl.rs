@@ -338,12 +338,13 @@ mod defs {
         let durable = fixture.is_checkpoint_durable();
         match result {
             Err(CommitError::CheckpointStoreUnavailable(_)) => assert_eq!(tail_after, tail),
-            // Without a durable checkpoint, the loss may be detected before
-            // anything is appended.
+            // The loss may be detected before anything is appended: without a
+            // durable checkpoint, or by a bus that finds an expired position
+            // within its tail window.
             Err(CommitError::BusDataLoss(_)) => assert!(
                 tail_after == tail + 2
                     || tail_after == tail_before_expiry + 2
-                    || (!durable && tail_after == tail),
+                    || tail_after == tail,
                 "data loss must leave at most the new policy and intention appended"
             ),
             // Without a durable checkpoint, a bus whose entries have all

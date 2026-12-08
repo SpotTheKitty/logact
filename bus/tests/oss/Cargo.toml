@@ -15,6 +15,7 @@ agentbus_api = { path = "../../api" }
 agentbus_core = { path = "../../core" }
 agentbus_dynamodb = { path = "../../impls/dynamodb" }
 agentbus_tests = { path = ".." }
+agentbus_writeonce = { path = "../../impls/writeonce" }
 anyhow = "1.0.98"
 conformance = { path = "../../testing/conformance" }
 aws-sdk-dynamodb = "1.45.0"

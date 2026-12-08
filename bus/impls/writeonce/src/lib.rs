@@ -9,7 +9,7 @@
 //!
 //! This crate provides an AgentBus implementation backed by write-once address spaces.
 //! It includes:
-//! - `WriteOnceAgentBus`: An AgentBus that uses WriteOnceSpace for storage
+//! - `WriteOnceAgentBusV2`: An AgentBus that uses WriteOnceSpace for storage
 //! - `ChanneledWriteOnceSpace`: A channel-based wrapper for async WriteOnceSpace access
 //! - `InMemoryWriteOnceSpace`: A simple in-memory WriteOnceSpace implementation
 
@@ -25,7 +25,6 @@ mod retrying_write_once_space;
 mod sequencer;
 mod simple_sequencer;
 mod windowed_sequencer;
-mod write_once_agentbus;
 mod write_once_agentbus_v2;
 
 pub use caching_write_once_space::CachingWriteOnceSpace;
@@ -38,7 +37,6 @@ pub use retrying_write_once_space::RetryingWriteOnceSpace;
 pub use sequencer::Sequencer;
 pub use simple_sequencer::SimpleSequencer;
 pub use windowed_sequencer::WindowedSequencer;
-pub use write_once_agentbus::WriteOnceAgentBus;
 pub use write_once_agentbus_v2::WriteOnceAgentBusV2;
 
 fn write_once_error_message(error: &WriteOnceError) -> String {

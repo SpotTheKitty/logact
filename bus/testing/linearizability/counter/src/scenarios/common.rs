@@ -226,7 +226,7 @@ mod defs {
     #[scenario_for(
         counter_suite::fixtures::CommitServiceCounterFixture<
             logact_commit_service_tests::fixtures::ReplayCommitServiceFixture<
-                agentbus_tests::SpaceInMemory,
+                agentbus_tests::SpaceInMemoryV2Windowed,
                 logact_commit_service_tests::fixtures::SharedStorage,
             >
         >,

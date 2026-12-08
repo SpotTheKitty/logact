@@ -14,6 +14,7 @@ use agentbus_core::AgentBusHandler;
 use agentbus_core::AgentBusServiceServer;
 use agentbus_core::client::AgentBusClient;
 use agentbus_simple::InMemoryAgentBus;
+use agentbus_writeonce::WindowedSequencer;
 use anyhow::Result;
 use channeled_svc_agentbus::ChanneledAgentBus;
 use conformance::ConformanceFixture;
@@ -23,16 +24,19 @@ use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 
 use super::IntegrationFixture;
-use super::WriteOnceAgentBusGenericFixture;
+use super::WriteOnceAgentBusV2GenericFixture;
 use crate::conditional_write_space::fixtures::sqlite::SqliteConditionalWriteSpaceFixture;
 use crate::write_once_space::fixtures::FencedWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::WriteOnceAdapterFixture;
 
-pub type SqliteAgentBusFixture =
-    WriteOnceAgentBusGenericFixture<WriteOnceAdapterFixture<SqliteConditionalWriteSpaceFixture>>;
+pub type SqliteAgentBusFixture = WriteOnceAgentBusV2GenericFixture<
+    WriteOnceAdapterFixture<SqliteConditionalWriteSpaceFixture>,
+    WindowedSequencer,
+>;
 
-pub type SqliteFencedAgentBusFixture = WriteOnceAgentBusGenericFixture<
+pub type SqliteFencedAgentBusFixture = WriteOnceAgentBusV2GenericFixture<
     FencedWriteOnceSpaceFixture<SqliteConditionalWriteSpaceFixture>,
+    WindowedSequencer,
 >;
 
 pub struct IntegrationTestFixture {

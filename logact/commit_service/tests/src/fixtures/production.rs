@@ -20,6 +20,7 @@ use agentbus_api::FeatureFlags;
 use agentbus_api::NoopLogger;
 use agentbus_api::RealEnvironment;
 use agentbus_tests::BusProductionShape;
+use agentbus_tests::fixtures::TailWindowFixture;
 use anyhow::Context as _;
 use anyhow::Result;
 use conformance::TestConfig;
@@ -144,6 +145,10 @@ impl CheckpointFixture for FeatureFlagProductionFixture {
 
     fn is_checkpoint_durable(&self) -> bool {
         true
+    }
+
+    fn tail_window_size(&self) -> u64 {
+        self.bus_fixture.tail_window_size()
     }
 }
 

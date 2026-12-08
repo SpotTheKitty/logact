@@ -26,16 +26,12 @@ macro_rules! agentbus_fixtures {
         $cb!([$crate::fixtures::simtest::BusSimpleMemory, bus_simple_memory, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::BusChanneledSvc, bus_channeled_svc, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::BusChained, bus_chained_agentbus, sim] $(, $ctx)?);
-        $cb!([$crate::fixtures::simtest::SpaceInMemory, bus_write_once_in_memory, sim] $(, $ctx)?);
-        $cb!([$crate::fixtures::simtest::SpaceChanneled, bus_write_once_channeled, sim] $(, $ctx)?);
-        $cb!([$crate::fixtures::simtest::SpaceCaching, bus_write_once_caching, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::SpaceInMemoryV2, bus_write_once_v2_in_memory, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::SpaceChanneledV2, bus_write_once_v2_channeled, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::SpaceCachingV2, bus_write_once_v2_caching, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::SpaceInMemoryV2Windowed, bus_write_once_v2_windowed_in_memory, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::SpaceChanneledV2Windowed, bus_write_once_v2_windowed_channeled, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::SpaceCachingV2Windowed, bus_write_once_v2_windowed_caching, sim] $(, $ctx)?);
-        $cb!([$crate::fixtures::simtest::SpaceFenced, bus_write_once_fenced_in_memory, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::SpaceFencedV2, bus_write_once_v2_fenced_in_memory, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::SpaceFencedV2Windowed, bus_write_once_v2_windowed_fenced_in_memory, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::integration::SqliteFencedAgentBusFixture, bus_write_once_fenced_sqlite, integration] $(, $ctx)?);

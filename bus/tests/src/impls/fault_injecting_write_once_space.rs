@@ -169,7 +169,6 @@ impl<W: WriteOnceSpace + Clone + 'static, LatencyMs: Distribution<u64> + Clone +
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
 
     use agentbus_api::AgentBus;
     use agentbus_api::AgentBusError;
@@ -183,45 +182,15 @@ mod tests {
     use agentbus_api::VersionedValue;
     use agentbus_conditional_write_space::InMemoryConditionalWriteSpace;
     use agentbus_conditional_write_space::WriteOnceSpaceAdapter;
-    use agentbus_writeonce::WriteOnceAgentBus;
+    use agentbus_writeonce::WriteOnceAgentBusV2;
 
     use super::*;
     use crate::common::helpers::variant_name_to_payload;
-
-    struct PendingWrite {
-        space_id: String,
-        address: u64,
-        expected_version: Option<Version>,
-        value: Bytes,
-    }
 
     #[derive(Clone)]
     struct ConflictingSpace {
         inner: InMemoryConditionalWriteSpace,
         conflict_next_write: Rc<Cell<bool>>,
-        defer_commit: bool,
-        pending_write: Rc<RefCell<Option<PendingWrite>>>,
-    }
-
-    impl ConflictingSpace {
-        async fn complete_pending_write(&mut self) {
-            let pending = self
-                .pending_write
-                .borrow_mut()
-                .take()
-                .expect("a write should be pending");
-            let version = self
-                .inner
-                .write(
-                    &pending.space_id,
-                    pending.address,
-                    pending.expected_version,
-                    pending.value,
-                )
-                .await
-                .expect("the pending write should succeed");
-            assert!(version.is_some(), "the pending write should commit");
-        }
     }
 
     impl TailableSpace for ConflictingSpace {
@@ -239,17 +208,6 @@ mod tests {
             value: Bytes,
         ) -> ConditionalWriteResult<Option<Version>> {
             let inject_conflict = self.conflict_next_write.replace(false);
-            if inject_conflict && self.defer_commit {
-                *self.pending_write.borrow_mut() = Some(PendingWrite {
-                    space_id: space_id.to_owned(),
-                    address,
-                    expected_version,
-                    value,
-                });
-                return Err(ConditionalWriteError::TransactionConflict(anyhow!(
-                    "injected conflict while an earlier attempt is pending"
-                )));
-            }
             let result = self
                 .inner
                 .write(space_id, address, expected_version, value)
@@ -280,10 +238,9 @@ mod tests {
             let space = ConflictingSpace {
                 inner: InMemoryConditionalWriteSpace::new(env.clone()),
                 conflict_next_write: Rc::new(Cell::new(true)),
-                defer_commit: false,
-                pending_write: Rc::new(RefCell::new(None)),
             };
-            let bus = WriteOnceAgentBus::new(WriteOnceSpaceAdapter::new(space), env, None);
+            let bus =
+                WriteOnceAgentBusV2::<_, _>::new(WriteOnceSpaceAdapter::new(space), env, None);
             let bus_id = BusId {
                 agent_bus_id: "conflict-after-commit".to_owned(),
             };
@@ -320,64 +277,6 @@ mod tests {
                 0
             );
             assert!(matches!(result, Err(AgentBusError::Timeout(_))));
-        });
-    }
-
-    #[test]
-    fn transaction_conflict_before_commit_leaves_append_ambiguous() {
-        futures::executor::block_on(async {
-            let env = Rc::new(Simulator::new(0));
-            let mut space = ConflictingSpace {
-                inner: InMemoryConditionalWriteSpace::new(env.clone()),
-                conflict_next_write: Rc::new(Cell::new(true)),
-                defer_commit: true,
-                pending_write: Rc::new(RefCell::new(None)),
-            };
-            let bus = WriteOnceAgentBus::new(WriteOnceSpaceAdapter::new(space.clone()), env, None);
-            let bus_id = BusId {
-                agent_bus_id: "conflict-before-commit".to_owned(),
-            };
-            let payload = variant_name_to_payload("intention");
-            let result = bus
-                .append(AppendRequest {
-                    bus_id: Some(bus_id.clone()),
-                    payload: Some(payload.clone()),
-                })
-                .await;
-            let poll_request = PollRequest {
-                bus_id: Some(bus_id),
-                start_log_position: 0,
-                max_entries: 10,
-                filter: None,
-            };
-            let entries = bus
-                .poll(poll_request.clone())
-                .await
-                .expect("reading before commit should succeed")
-                .entries;
-            assert!(
-                entries.is_empty(),
-                "the pending write must not have landed; append returned {result:?}"
-            );
-            assert!(matches!(result, Err(AgentBusError::Timeout(_))));
-
-            space.complete_pending_write().await;
-
-            let entries = bus
-                .poll(poll_request)
-                .await
-                .expect("reading after commit should succeed")
-                .entries;
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].payload.as_ref(), Some(&payload));
-            assert_eq!(
-                entries[0]
-                    .header
-                    .as_ref()
-                    .expect("the committed entry should have a header")
-                    .log_position,
-                0
-            );
         });
     }
 }

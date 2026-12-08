@@ -13,8 +13,8 @@
 //! holds the assertion logic those scenarios call:
 //! - `run_fault_test` — drive one append/poll and assert a single forced fate;
 //! - `run_permutations_with_faults_test` + `BUS_LEVEL_OUTCOMES` /
-//!   `SPACE_LEVEL_OUTCOMES` — run the mixed-fault workload and assert the exact set
-//!   of legal commit orderings.
+//!   `V2_SPACE_LEVEL_OUTCOMES` — run the mixed-fault workload and assert the exact
+//!   set of legal commit orderings.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -129,15 +129,6 @@ pub const BUS_LEVEL_OUTCOMES: [&str; 16] = [
     "a", "b", "c", //
     "ab", "ac", "ba", "bc", "ca", "cb", //
     "abc", "acb", "bac", "bca", "cab", "cba", //
-];
-
-/// 12 orderings: faults at the WriteOnceSpace level preserve per-client FIFO,
-/// so "b" (proposed after "a" by the same client) can never appear before "a" in the log.
-pub const SPACE_LEVEL_OUTCOMES: [&str; 12] = [
-    "", // all lost
-    "a", "b", "c", //
-    "ab", "ac", "bc", "ca", "cb", //
-    "abc", "acb", "cab", //
 ];
 
 /// 9 orderings expected under V2, which writes a failed entry again, plus
