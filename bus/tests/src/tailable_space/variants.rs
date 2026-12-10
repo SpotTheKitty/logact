@@ -63,6 +63,15 @@ macro_rules! tailable_space_fixtures {
         ]);
         $cb!([
             $crate::tailable_space::fixtures::WosTailableFixture<
+                $crate::write_once_space::fixtures::HybridWriteOnceSpaceFixture<
+                    $crate::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture,
+                >,
+            >,
+            tail_wos_hybrid_in_memory,
+            sim
+        ]);
+        $cb!([
+            $crate::tailable_space::fixtures::WosTailableFixture<
                 $crate::write_once_space::fixtures::simtest::ChanneledWriteOnceSpaceFixture,
             >,
             tail_wos_channeled,

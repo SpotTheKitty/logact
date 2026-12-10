@@ -51,6 +51,20 @@ macro_rules! write_once_space_fixtures {
             integration
         ]);
         $cb!([
+            $crate::write_once_space::fixtures::HybridWriteOnceSpaceFixture<
+                $crate::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture,
+            >,
+            wos_hybrid_in_memory,
+            sim
+        ]);
+        $cb!([
+            $crate::write_once_space::fixtures::HybridWriteOnceSpaceFixture<
+                $crate::conditional_write_space::fixtures::sqlite::SqliteConditionalWriteSpaceFixture,
+            >,
+            wos_hybrid_sqlite,
+            integration
+        ]);
+        $cb!([
             $crate::write_once_space::fixtures::simtest::CachingWriteOnceSpaceFixture,
             wos_caching,
             sim

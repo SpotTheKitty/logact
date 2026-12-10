@@ -16,6 +16,7 @@ use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::RetryConfig;
 use agentbus_api::WriteOnceSpace;
 use agentbus_conditional_write_space::FencedWriteOnceSpace;
+use agentbus_conditional_write_space::FlaggedWriteOnceSpace;
 use agentbus_conditional_write_space::WriteOnceSpaceAdapter;
 use agentbus_writeonce::RetryingWriteOnceSpace;
 use anyhow::Result;
@@ -254,6 +255,73 @@ where
             hook: Hook::default(),
             fenced_writes: Rc::default(),
             script: PhantomData,
+        })
+    }
+}
+
+/// Runs the write-once conformance contract against fenced and plain writers
+/// sharing conditional storage, as during the `enable_fenced_write_once_space`
+/// rollout. Successive clients alternate between a fenced writer and a plain
+/// one, starting with a fenced one.
+pub struct HybridWriteOnceSpaceFixture<F> {
+    inner: F,
+    retry: RetryConfig,
+    created: Cell<usize>,
+}
+
+impl<F> ConformanceFixture for HybridWriteOnceSpaceFixture<F>
+where
+    F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace>,
+{
+    type Env = F::Env;
+    type Impl = RetryingWriteOnceSpace<FlaggedWriteOnceSpace<F::Impl>, F::Env>;
+
+    fn get_env(&self) -> Rc<Self::Env> {
+        self.inner.get_env()
+    }
+
+    fn create_impl(&self) -> Self::Impl {
+        let inner = self.inner.create_impl();
+        let space = if self
+            .created
+            .replace(self.created.get() + 1)
+            .is_multiple_of(2)
+        {
+            FlaggedWriteOnceSpace::Fenced(FencedWriteOnceSpace::new(inner))
+        } else {
+            FlaggedWriteOnceSpace::Plain(WriteOnceSpaceAdapter::new(inner))
+        };
+        RetryingWriteOnceSpace::new(space, self.inner.get_env(), self.retry)
+    }
+}
+
+impl<F> SimulatorFixture for HybridWriteOnceSpaceFixture<F>
+where
+    F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace> + SimulatorFixture,
+{
+    fn new(simulator: Simulator) -> Self {
+        Self::try_new_with_config(simulator, &TestConfig::default())
+            .expect("the default config should be valid")
+    }
+
+    fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
+        Ok(Self {
+            inner: F::try_new_with_config(simulator, config)?,
+            retry: config.retry_config(),
+            created: Cell::new(0),
+        })
+    }
+}
+
+impl<F> IntegrationFixture for HybridWriteOnceSpaceFixture<F>
+where
+    F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace> + IntegrationFixture,
+{
+    async fn new_async(fb: FacebookInit) -> Result<Self> {
+        Ok(Self {
+            inner: F::new_async(fb).await?,
+            retry: TestConfig::default().retry_config(),
+            created: Cell::new(0),
         })
     }
 }

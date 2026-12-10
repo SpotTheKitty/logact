@@ -35,6 +35,9 @@ macro_rules! agentbus_fixtures {
         $cb!([$crate::fixtures::simtest::SpaceFencedV2, bus_write_once_v2_fenced_in_memory, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::simtest::SpaceFencedV2Windowed, bus_write_once_v2_windowed_fenced_in_memory, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::integration::SqliteFencedAgentBusFixture, bus_write_once_fenced_sqlite, integration] $(, $ctx)?);
+        $cb!([$crate::fixtures::simtest::SpaceHybridV2, bus_write_once_v2_hybrid_in_memory, sim] $(, $ctx)?);
+        $cb!([$crate::fixtures::simtest::SpaceHybridV2Windowed, bus_write_once_v2_windowed_hybrid_in_memory, sim] $(, $ctx)?);
+        $cb!([$crate::fixtures::integration::SqliteHybridAgentBusFixture, bus_write_once_hybrid_sqlite, integration] $(, $ctx)?);
         $cb!([$crate::fixtures::integration::SqliteAgentBusFixture, bus_write_once_sqlite, integration] $(, $ctx)?);
         $cb!([$crate::fixtures::integration::IntegrationTestFixture, integration, integration] $(, $ctx)?);
     };

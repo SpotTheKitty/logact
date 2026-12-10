@@ -107,6 +107,7 @@ macro_rules! commit_service_fixtures {
         // randomly-picked one.
         $cb!([RandomRoutingCommitServiceFixture<SimpleMemoryFixture>, random_routing, sim] $(, $ctx)?);
         $cb!([$crate::fixtures::RandomRoutingCommitServiceFixture<agentbus_tests::fixtures::simtest::SpaceFencedV2Windowed>, random_routing_fenced, sim] $(, $ctx)?);
+        $cb!([$crate::fixtures::RandomRoutingCommitServiceFixture<agentbus_tests::fixtures::simtest::SpaceHybridV2Windowed>, random_routing_hybrid, sim] $(, $ctx)?);
         $cb!(
             [
                 RandomRoutingCommitServiceFixture<FaultInjectingFixture<SimpleMemoryFixture>>,

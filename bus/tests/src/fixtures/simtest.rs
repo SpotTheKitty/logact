@@ -42,6 +42,7 @@ use crate::impls::latency_wrapper::LatencyWrapper;
 use crate::impls::retrying_agentbus::RetryingAgentBus;
 use crate::simulator::Simulator;
 use crate::write_once_space::fixtures::FencedWriteOnceSpaceFixture;
+use crate::write_once_space::fixtures::HybridWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::simtest::AmbiguousOnceWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::simtest::CachingWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::simtest::ChanneledWriteOnceSpaceFixture;
@@ -580,5 +581,15 @@ pub type SpaceFencedV2 = WriteOnceAgentBusV2GenericFixture<
 >;
 pub type SpaceFencedV2Windowed = WriteOnceAgentBusV2GenericFixture<
     FencedWriteOnceSpaceFixture<InMemoryConditionalWriteSpaceFixture>,
+    WindowedSequencer,
+>;
+
+/// Write-once buses whose clients alternate between fenced and plain writers
+/// over shared conditional storage.
+pub type SpaceHybridV2 = WriteOnceAgentBusV2GenericFixture<
+    HybridWriteOnceSpaceFixture<InMemoryConditionalWriteSpaceFixture>,
+>;
+pub type SpaceHybridV2Windowed = WriteOnceAgentBusV2GenericFixture<
+    HybridWriteOnceSpaceFixture<InMemoryConditionalWriteSpaceFixture>,
     WindowedSequencer,
 >;
