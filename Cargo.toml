@@ -12,6 +12,7 @@ members = [
   "bus/impls/observable",
   "bus/impls/simple",
   "bus/impls/sqlite",
+  "bus/impls/write_cache",
   "bus/impls/writeonce",
   "bus/lease",
   "bus/proto",

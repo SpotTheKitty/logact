@@ -1,0 +1,535 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+#[conformance_macros::scenarios(write_cache_registers_list)]
+mod defs {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use agentbus_api::ConditionalWriteSpace;
+    use agentbus_api::Environment;
+    use agentbus_api::FencedConditionalWriteSpace;
+    use agentbus_api::WriteCache;
+    use agentbus_api::WriteCacheError;
+    use agentbus_api::WriteCacheId;
+    use agentbus_api::WriteFence;
+    use agentbus_simulator::Simulator;
+    use anyhow::Context;
+    use anyhow::Result;
+    use bytes::Bytes;
+    use conformance::ConformanceFixture;
+    use futures::FutureExt;
+    use futures::future::join_all;
+
+    use crate::write_cache::fixtures::WriteCacheTestFixture;
+
+    /// Takes `space_id`'s fence in the fixture's backing, replacing any
+    /// holder, and returns the new fence.
+    async fn take_space<F: WriteCacheTestFixture>(
+        fixture: &F,
+        space_id: &str,
+    ) -> Result<WriteFence> {
+        let mut backing = fixture.backing().create_impl();
+        let current = backing
+            .read_fence(space_id)
+            .await?
+            .map(|fence| fence.version);
+        backing
+            .write_fence(space_id, current, Bytes::from("writer"))
+            .await?
+            .context("fence write conflicted")
+    }
+
+    async fn persisted<F: WriteCacheTestFixture>(
+        fixture: &F,
+        space_id: &str,
+        address: u64,
+    ) -> Result<Option<Bytes>> {
+        Ok(fixture
+            .backing()
+            .create_impl()
+            .read(space_id, address)
+            .await?
+            .map(|stored| stored.value))
+    }
+
+    #[scenario_for(agentbus_tests::write_cache::fixtures::MemoryCacheFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wc_memory_injection_loss, sim_only, latency_ms = 1, loss = 1.0)]
+    pub async fn run_flush_retains_entries_after_request_loss<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
+    {
+        let env = fixture.get_env();
+        env.latency_injector().disable();
+        let fence = take_space(fixture, "lost").await?;
+        let mut cache = fixture.create_impl();
+        let id = cache.create().await?;
+        cache.write(&id, 0, Bytes::from("retained")).await?;
+
+        env.latency_injector().enable();
+        let failed = cache.flush(&id, "lost", &fence, false).await;
+        env.latency_injector().disable();
+        assert!(
+            failed.is_err(),
+            "a lost backing request should fail the flush"
+        );
+        assert_eq!(persisted(fixture, "lost", 0).await?, None);
+
+        fixture
+            .create_impl()
+            .flush(&id, "lost", &fence, false)
+            .await?;
+        assert_eq!(
+            persisted(fixture, "lost", 0).await?,
+            Some(Bytes::from("retained")),
+            "a new handle should retry the entry after recovery"
+        );
+        Ok(())
+    }
+
+    #[scenario_for(agentbus_tests::write_cache::fixtures::MemoryCacheFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wc_memory_injection_cancel, sim_only, latency_ms = 1, loss = 1.0)]
+    pub async fn run_flush_retains_entries_after_cancellation<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
+    {
+        let env = fixture.get_env();
+        env.latency_injector().disable();
+        let fence = take_space(fixture, "cancel").await?;
+        let mut cache = fixture.create_impl();
+        let id = cache.create().await?;
+        cache.write(&id, 0, Bytes::from("retained")).await?;
+
+        env.latency_injector().enable();
+        {
+            let flush = cache.flush(&id, "cancel", &fence, false).fuse();
+            let cancel = env.sleep(Duration::from_secs(1)).fuse();
+            futures::pin_mut!(flush, cancel);
+            futures::select_biased! {
+                result = flush => anyhow::bail!("lost request completed before cancellation: {result:?}"),
+                () = cancel => {},
+            }
+        }
+        env.latency_injector().disable();
+        assert_eq!(persisted(fixture, "cancel", 0).await?, None);
+        fixture
+            .create_impl()
+            .flush(&id, "cancel", &fence, false)
+            .await?;
+        assert_eq!(
+            persisted(fixture, "cancel", 0).await?,
+            Some(Bytes::from("retained")),
+            "cancellation should leave the entry available for retry"
+        );
+        Ok(())
+    }
+
+    #[scenario_for(agentbus_tests::write_cache::fixtures::MemoryCacheFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wc_memory_injection_rewrite, sim_only, latency_ms = 1000, zipf = 1.2)]
+    pub async fn run_flush_retains_entry_rewritten_during_latency<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
+    {
+        let env = fixture.get_env();
+        env.latency_injector().disable();
+        let fence = take_space(fixture, "rewrite").await?;
+        let mut cache = fixture.create_impl();
+        let id = cache.create().await?;
+        cache.write(&id, 0, Bytes::from("original")).await?;
+        let flusher = fixture.create_impl();
+
+        env.latency_injector().enable();
+        let flush = flusher.flush(&id, "rewrite", &fence, false);
+        futures::pin_mut!(flush);
+        assert!(futures::poll!(flush.as_mut()).is_pending());
+        cache.write(&id, 0, Bytes::from("rewritten")).await?;
+        flush.await?;
+        env.latency_injector().disable();
+        assert_eq!(
+            persisted(fixture, "rewrite", 0).await?,
+            Some(Bytes::from("original"))
+        );
+        assert!(
+            matches!(
+                fixture
+                    .create_impl()
+                    .flush(&id, "rewrite", &fence, false)
+                    .await,
+                Err(WriteCacheError::Internal(_))
+            ),
+            "the rewritten entry should still be pending and conflict with the original"
+        );
+        Ok(())
+    }
+
+    #[scenario_for(agentbus_tests::write_cache::fixtures::MemoryCacheFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wc_memory_injection_reclaim, sim_only, latency_ms = 1, loss = 1.0)]
+    pub async fn run_flush_reclaims_new_and_duplicate_entries<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
+    {
+        let env = fixture.get_env();
+        env.latency_injector().disable();
+        let fence = take_space(fixture, "reclaim").await?;
+        let mut cache = fixture.create_impl();
+        let id = cache.create().await?;
+        cache.write(&id, 0, Bytes::from("new")).await?;
+        cache.write(&id, 1, Bytes::from("duplicate")).await?;
+        fixture
+            .backing()
+            .create_impl()
+            .write("reclaim", 1, None, Bytes::from("duplicate"))
+            .await?
+            .context("duplicate setup conflicted")?;
+        cache.flush(&id, "reclaim", &fence, false).await?;
+        assert_eq!(
+            persisted(fixture, "reclaim", 0).await?,
+            Some(Bytes::from("new"))
+        );
+        assert_eq!(
+            persisted(fixture, "reclaim", 1).await?,
+            Some(Bytes::from("duplicate"))
+        );
+
+        env.latency_injector().enable();
+        let empty_flush = fixture
+            .create_impl()
+            .flush(&id, "reclaim", &fence, false)
+            .await;
+        env.latency_injector().disable();
+        empty_flush.context("reclaimed entries must not issue requests during an outage")?;
+        Ok(())
+    }
+
+    #[scenario_for(agentbus_tests::write_cache::fixtures::MemoryCacheFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wc_memory_injection_partial, sim_only, latency_ms = 1, loss = 1.0)]
+    pub async fn run_flush_keeps_conflicts_without_blocking_or_retrying_successes<F>(
+        fixture: &F,
+    ) -> Result<()>
+    where
+        F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
+    {
+        let env = fixture.get_env();
+        env.latency_injector().disable();
+        let fence = take_space(fixture, "partial").await?;
+        let mut cache = fixture.create_impl();
+        let id = cache.create().await?;
+        cache.write(&id, 0, Bytes::from("retry")).await?;
+        cache.write(&id, 1, Bytes::from("persist")).await?;
+        let mut backing = fixture.backing().create_impl();
+        backing
+            .write("partial", 0, None, Bytes::from("conflict"))
+            .await?
+            .context("conflict setup conflicted")?;
+        assert!(matches!(
+            cache.flush(&id, "partial", &fence, false).await,
+            Err(WriteCacheError::Internal(_))
+        ));
+        assert_eq!(
+            persisted(fixture, "partial", 1).await?,
+            Some(Bytes::from("persist")),
+            "a conflict at address zero must not block address one"
+        );
+        assert!(
+            matches!(
+                fixture
+                    .create_impl()
+                    .flush(&id, "partial", &fence, false)
+                    .await,
+                Err(WriteCacheError::Internal(_))
+            ),
+            "a conflicting entry must stay pending"
+        );
+
+        for (address, value) in [(0, "retry"), (1, "changed after reclaim")] {
+            let stored = backing
+                .read("partial", address)
+                .await?
+                .context("entry should exist")?;
+            backing
+                .write("partial", address, Some(stored.version), Bytes::from(value))
+                .await?
+                .context("repair conflicted")?;
+        }
+        fixture
+            .create_impl()
+            .flush(&id, "partial", &fence, false)
+            .await
+            .context("a reclaimed success must not be retried after its stored value changes")?;
+        env.latency_injector().enable();
+        let empty_flush = fixture
+            .create_impl()
+            .flush(&id, "partial", &fence, false)
+            .await;
+        env.latency_injector().disable();
+        empty_flush.context("the repaired entry should also have been reclaimed")?;
+        Ok(())
+    }
+
+    #[scenario]
+    pub async fn run_cache_empty_and_repeated_flush<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        let fence = take_space(fixture, "empty").await?;
+        let cache = fixture.create_impl();
+        let id = cache.create().await?;
+        cache.flush(&id, "empty", &fence, false).await?;
+        cache.flush(&id, "empty", &fence, false).await?;
+        assert_eq!(persisted(fixture, "empty", 0).await?, None);
+        Ok(())
+    }
+    #[scenario]
+    pub async fn run_cache_shared_writes_and_flush<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        let a = take_space(fixture, "a").await?;
+        let b = take_space(fixture, "b").await?;
+        let mut cache = fixture.create_impl();
+        let (ia, ib) = (cache.create().await?, cache.create().await?);
+        assert_ne!(ia, ib, "every tenure should get a new id");
+        let expected = BTreeMap::from([
+            (0, Bytes::new()),
+            (u64::MAX, Bytes::from_static(&[0, 255, 1])),
+            (17, Bytes::from("hello")),
+        ]);
+        for (&address, value) in &expected {
+            cache.write(&ia, address, value.clone()).await?;
+        }
+        cache.write(&ib, 17, Bytes::from("other")).await?;
+        drop(cache);
+        let flusher = fixture.create_impl();
+        flusher.flush(&ia, "a", &a, false).await?;
+        flusher.flush(&ib, "b", &b, false).await?;
+        for (address, value) in expected {
+            assert_eq!(persisted(fixture, "a", address).await?, Some(value));
+        }
+        assert_eq!(
+            persisted(fixture, "b", 17).await?,
+            Some(Bytes::from("other"))
+        );
+        Ok(())
+    }
+    #[scenario]
+    pub async fn run_cache_concurrent_idempotent_writes<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        let fence = take_space(fixture, "same").await?;
+        let id = fixture.create_impl().create().await?;
+        let writes = (0..8).map(|_| {
+            let mut cache = fixture.create_impl();
+            let id = id.clone();
+            async move { cache.write(&id, 7, Bytes::from("value")).await }
+        });
+        for result in join_all(writes).await {
+            result?;
+        }
+        fixture
+            .create_impl()
+            .flush(&id, "same", &fence, false)
+            .await?;
+        assert_eq!(
+            persisted(fixture, "same", 7).await?,
+            Some(Bytes::from("value"))
+        );
+        Ok(())
+    }
+    #[scenario]
+    pub async fn run_cache_concurrent_independent_writes<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        let fence = take_space(fixture, "many").await?;
+        let id = fixture.create_impl().create().await?;
+        let expected: BTreeMap<_, _> = (0..16)
+            .map(|address| (address, Bytes::from(format!("{address}"))))
+            .collect();
+        let writes = expected.iter().map(|(&address, value)| {
+            let mut cache = fixture.create_impl();
+            let id = id.clone();
+            async move { cache.write(&id, address, value.clone()).await }
+        });
+        for result in join_all(writes).await {
+            result?;
+        }
+        fixture
+            .create_impl()
+            .flush(&id, "many", &fence, false)
+            .await?;
+        for (address, value) in expected {
+            assert_eq!(persisted(fixture, "many", address).await?, Some(value));
+        }
+        Ok(())
+    }
+    /// Sealing a tenure persists its pending entries and makes every handle
+    /// refuse its new entries, while other tenures keep accepting entries.
+    #[scenario]
+    pub async fn run_cache_seal_refuses_and_completes<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        let fence = take_space(fixture, "sealed").await?;
+        let mut cache = fixture.create_impl();
+        let (old, other) = (cache.create().await?, cache.create().await?);
+        cache.write(&old, 0, Bytes::from("first")).await?;
+        fixture
+            .create_impl()
+            .flush(&old, "sealed", &fence, true)
+            .await?;
+        fixture
+            .create_impl()
+            .flush(&old, "sealed", &fence, true)
+            .await?;
+        assert_eq!(
+            persisted(fixture, "sealed", 0).await?,
+            Some(Bytes::from("first")),
+            "sealing should persist the tenure's pending entries"
+        );
+        assert!(
+            matches!(
+                fixture
+                    .create_impl()
+                    .write(&old, 1, Bytes::from("second"))
+                    .await,
+                Err(WriteCacheError::Sealed)
+            ),
+            "a sealed tenure should refuse new entries"
+        );
+        fixture
+            .create_impl()
+            .write(&other, 1, Bytes::from("second"))
+            .await?;
+        Ok(())
+    }
+    /// A deleted or never-created id is unknown: writes and flushes, sealing
+    /// or not, fail as not found, and deleting it again succeeds.
+    #[scenario]
+    pub async fn run_cache_unknown_ids_are_not_found<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        let fence = take_space(fixture, "unknown").await?;
+        let mut cache = fixture.create_impl();
+        let deleted = cache.create().await?;
+        cache.write(&deleted, 0, Bytes::from("persisted")).await?;
+        cache.flush(&deleted, "unknown", &fence, true).await?;
+        cache.delete(&deleted).await?;
+        cache.delete(&deleted).await?;
+        for id in [deleted, WriteCacheId("unknown".to_owned())] {
+            assert!(matches!(
+                cache.write(&id, 1, Bytes::new()).await,
+                Err(WriteCacheError::NotFound)
+            ));
+            assert!(matches!(
+                cache.flush(&id, "unknown", &fence, false).await,
+                Err(WriteCacheError::NotFound)
+            ));
+            assert!(matches!(
+                cache.flush(&id, "unknown", &fence, true).await,
+                Err(WriteCacheError::NotFound)
+            ));
+        }
+        assert_eq!(
+            persisted(fixture, "unknown", 0).await?,
+            Some(Bytes::from("persisted"))
+        );
+        Ok(())
+    }
+    /// Entries under a fence that was replaced without sealing their tenure
+    /// cannot be persisted. They stay pending and do not hold up the tenure
+    /// of the fence that replaced it.
+    #[scenario]
+    pub async fn run_cache_flush_refuses_replaced_fence<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        let old = take_space(fixture, "space").await?;
+        let mut cache = fixture.create_impl();
+        let (old_id, new_id) = (cache.create().await?, cache.create().await?);
+        cache.write(&old_id, 0, Bytes::from("old")).await?;
+        let new = take_space(fixture, "space").await?;
+        cache.write(&new_id, 1, Bytes::from("new")).await?;
+        assert!(
+            matches!(
+                cache.flush(&old_id, "space", &old, false).await,
+                Err(WriteCacheError::AlreadyFenced(_))
+            ),
+            "a replaced fence should refuse persistence"
+        );
+        assert!(
+            matches!(
+                fixture
+                    .create_impl()
+                    .flush(&old_id, "space", &old, false)
+                    .await,
+                Err(WriteCacheError::AlreadyFenced(_))
+            ),
+            "a rejected fence must leave its entry pending for a new handle"
+        );
+        assert_eq!(persisted(fixture, "space", 0).await?, None);
+        cache.flush(&new_id, "space", &new, false).await?;
+        assert_eq!(
+            persisted(fixture, "space", 1).await?,
+            Some(Bytes::from("new"))
+        );
+        Ok(())
+    }
+
+    #[scenario]
+    pub async fn run_cache_flush_checks_existing_values<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        let fence = take_space(fixture, "conflict").await?;
+        let mut cache = fixture.create_impl();
+        let id = cache.create().await?;
+        cache.write(&id, 0, Bytes::from("same")).await?;
+        cache.write(&id, 1, Bytes::from("cached")).await?;
+        let mut backing = fixture.backing().create_impl();
+        backing
+            .write("conflict", 0, None, Bytes::from("same"))
+            .await?
+            .context("duplicate write conflicted")?;
+        backing
+            .write("conflict", 1, None, Bytes::from("different"))
+            .await?
+            .context("conflicting value write conflicted")?;
+        assert!(matches!(
+            cache.flush(&id, "conflict", &fence, false).await,
+            Err(WriteCacheError::Internal(_))
+        ));
+        assert!(
+            matches!(
+                fixture
+                    .create_impl()
+                    .flush(&id, "conflict", &fence, false)
+                    .await,
+                Err(WriteCacheError::Internal(_))
+            ),
+            "a conflicting entry must stay pending for a new handle"
+        );
+        assert_eq!(
+            persisted(fixture, "conflict", 0).await?,
+            Some(Bytes::from("same"))
+        );
+        assert_eq!(
+            persisted(fixture, "conflict", 1).await?,
+            Some(Bytes::from("different"))
+        );
+        for (address, value) in [(0, "changed after reclaim"), (1, "cached")] {
+            let stored = backing
+                .read("conflict", address)
+                .await?
+                .context("entry should exist")?;
+            backing
+                .write(
+                    "conflict",
+                    address,
+                    Some(stored.version),
+                    Bytes::from(value),
+                )
+                .await?
+                .context("repair conflicted")?;
+        }
+        fixture
+            .create_impl()
+            .flush(&id, "conflict", &fence, false)
+            .await
+            .context("a duplicate success must have been reclaimed before the retry")?;
+        Ok(())
+    }
+}
+pub use defs::*;

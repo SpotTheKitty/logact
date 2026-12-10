@@ -30,6 +30,7 @@ pub mod traits;
 pub mod ttl;
 pub mod validation;
 pub mod voter;
+pub mod write_cache;
 pub mod write_once_space;
 
 // Re-export commonly used items
@@ -94,6 +95,10 @@ pub use validation::validate_bus_id;
 pub use validation::validate_bus_id_string;
 pub use voter::Voter;
 pub use voter::VoterContext;
+pub use write_cache::WriteCache;
+pub use write_cache::WriteCacheError;
+pub use write_cache::WriteCacheId;
+pub use write_cache::WriteCacheResult;
 pub use write_once_space::WriteOnceError;
 pub use write_once_space::WriteOnceResult;
 pub use write_once_space::WriteOnceSpace;
