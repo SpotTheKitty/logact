@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use agentbus_api::Environment;
 use agentbus_api::FencedConditionalWriteSpace;
+use agentbus_api::FencedSpaceId;
 use agentbus_api::WriteCache;
 use agentbus_api::WriteCacheError;
 use agentbus_api::WriteCacheId;
@@ -24,7 +25,8 @@ use crate::persist_all;
 #[derive(Default)]
 struct Tenure {
     sealed: bool,
-    pending: BTreeMap<u64, Bytes>,
+    /// Each entry with the fence its write named, by space and address.
+    pending: BTreeMap<(String, u64), (WriteFence, Bytes)>,
 }
 
 /// Shared volatile tenure storage, retained across cache replica recreation.
@@ -68,37 +70,47 @@ impl<C: FencedConditionalWriteSpace + Clone> WriteCache for InMemoryWriteCache<C
     async fn write(
         &mut self,
         id: &WriteCacheId,
+        target: &FencedSpaceId,
         address: u64,
         value: Bytes,
     ) -> WriteCacheResult<()> {
-        match self.storage.tenures.borrow_mut().get_mut(id) {
-            None => Err(WriteCacheError::NotFound),
-            Some(tenure) if tenure.sealed => Err(WriteCacheError::Sealed),
-            Some(tenure) => {
-                tenure.pending.insert(address, value);
-                Ok(())
-            }
+        let mut tenures = self.storage.tenures.borrow_mut();
+        let Some(tenure) = tenures.get_mut(id) else {
+            return Err(WriteCacheError::NotFound);
+        };
+        if tenure.sealed {
+            return Err(WriteCacheError::Sealed);
         }
+        tenure.pending.insert(
+            (target.space_id.clone(), address),
+            (target.fence.clone(), value),
+        );
+        Ok(())
     }
-    async fn flush(
-        &self,
-        id: &WriteCacheId,
-        space_id: &str,
-        fence: &WriteFence,
-        seal: bool,
-    ) -> WriteCacheResult<()> {
-        let entries = match self.storage.tenures.borrow_mut().get_mut(id) {
+    async fn flush(&self, id: &WriteCacheId, seal: bool) -> WriteCacheResult<()> {
+        let entries: Vec<_> = match self.storage.tenures.borrow_mut().get_mut(id) {
+            None => return Err(WriteCacheError::NotFound),
             Some(tenure) => {
                 tenure.sealed |= seal;
-                tenure.pending.clone()
+                tenure
+                    .pending
+                    .iter()
+                    .map(|((space_id, address), (fence, value))| {
+                        let target = FencedSpaceId {
+                            space_id: space_id.clone(),
+                            fence: fence.clone(),
+                        };
+                        (target, *address, value.clone())
+                    })
+                    .collect()
             }
-            None => return Err(WriteCacheError::NotFound),
         };
-        persist_all(&self.backing, space_id, fence, entries, |address, value| {
-            if let Some(tenure) = self.storage.tenures.borrow_mut().get_mut(id)
-                && tenure.pending.get(&address) == Some(&value)
-            {
-                tenure.pending.remove(&address);
+        persist_all(&self.backing, entries, |target, address, value| {
+            if let Some(tenure) = self.storage.tenures.borrow_mut().get_mut(id) {
+                let key = (target.space_id, address);
+                if tenure.pending.get(&key) == Some(&(target.fence, value)) {
+                    tenure.pending.remove(&key);
+                }
             }
             std::future::ready(Ok(()))
         })

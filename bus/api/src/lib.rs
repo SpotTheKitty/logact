@@ -91,6 +91,7 @@ pub use validation::validate_bus_id;
 pub use validation::validate_bus_id_string;
 pub use voter::Voter;
 pub use voter::VoterContext;
+pub use write_cache::FencedSpaceId;
 pub use write_cache::WriteCache;
 pub use write_cache::WriteCacheError;
 pub use write_cache::WriteCacheId;

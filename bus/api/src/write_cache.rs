@@ -50,35 +50,52 @@ pub enum WriteCacheError {
 }
 pub type WriteCacheResult<T> = Result<T, WriteCacheError>;
 
+/// Where a tenure's entries are persisted: the space, and the fence that
+/// names the tenure. The fence only exists once it names the tenure's id, so
+/// the cache learns the target from writes rather than from `create`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FencedSpaceId {
+    pub space_id: String,
+    pub fence: WriteFence,
+}
+
 /// A buffer of acknowledged writes, one per writer's tenure on a space. A
-/// writer creates a tenure, names its id in the fence it stores, writes
-/// entries under the id, and persists them into the space under that fence.
-/// Ids never repeat, so one cache can serve many spaces and writers.
+/// writer creates a tenure, names its id in the fence it stores, and writes
+/// entries under the id with that space and fence as their target. The cache
+/// keeps each entry's target with it, so anyone holding the id, including the
+/// cache itself, can persist the entries. Ids never repeat, so one cache can
+/// serve many spaces and writers.
 ///
-/// The application chooses one value per tenure and address, including
-/// retries, and writes only addresses that are empty in backing storage under
-/// its fence. Implementations do not enforce either invariant; an entry that
-/// breaks the second is never persisted. Acknowledgment means the buffer
+/// The application chooses one value per tenure, space and address, including
+/// retries, names the same fence in every write of a tenure to a space, and
+/// writes only addresses that are empty in backing storage under that fence.
+/// Implementations do not enforce these invariants; an entry that breaks the
+/// last is never persisted. Acknowledgment means the buffer
 /// accepted the entry; errors and cancellation may also have accepted it.
 /// Durability depends on the cache's storage.
 pub trait WriteCache {
     /// Starts an open tenure and returns its new id.
     fn create(&self) -> impl Future<Output = WriteCacheResult<WriteCacheId>>;
 
-    /// Fails with [`WriteCacheError::Sealed`] once `id` is sealed, and with
+    /// Buffers `value` at `address` under `id`, to be persisted into
+    /// `target`'s space under its fence. The entry keeps its target, so the
+    /// cache can later persist it without the caller naming it again. Fails
+    /// with [`WriteCacheError::Sealed`] once `id` is sealed, and with
     /// [`WriteCacheError::NotFound`] if the cache has no record of it.
     fn write(
         &mut self,
         id: &WriteCacheId,
+        target: &FencedSpaceId,
         address: u64,
         value: Bytes,
     ) -> impl Future<Output = WriteCacheResult<()>>;
 
-    /// Persist every entry of `id` acknowledged before this call into
-    /// `space_id` under `fence`, in any order. Concurrent writes may be
-    /// included. An entry that cannot be persisted stays pending and fails the
-    /// flush without stopping the others, so until a flush succeeds, persisted
-    /// addresses can lie above an unpersisted one. Fails with
+    /// Persist every entry of `id` acknowledged before this call into the
+    /// target its write named, in any order. A tenure without entries has
+    /// nothing to persist. Concurrent writes may be included. An entry that
+    /// cannot be persisted stays pending and fails the flush without stopping
+    /// the others, so until a flush succeeds, persisted addresses can lie
+    /// above an unpersisted one. Fails with
     /// [`WriteCacheError::AlreadyFenced`] if the fence was replaced before an
     /// entry was persisted, and with [`WriteCacheError::NotFound`] if the
     /// cache has no record of `id`.
@@ -92,13 +109,7 @@ pub trait WriteCache {
     /// atomic with respect to sealing: every write under `id` that succeeds,
     /// even concurrently with a sealing flush, is persisted before that flush
     /// succeeds.
-    fn flush(
-        &self,
-        id: &WriteCacheId,
-        space_id: &str,
-        fence: &WriteFence,
-        seal: bool,
-    ) -> impl Future<Output = WriteCacheResult<()>>;
+    fn flush(&self, id: &WriteCacheId, seal: bool) -> impl Future<Output = WriteCacheResult<()>>;
 
     /// Forget `id` and any entries it still holds. Deleting an unknown id
     /// succeeds. Delete a tenure only once no fence names it.

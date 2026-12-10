@@ -7,6 +7,7 @@
 
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::FencedConditionalWriteSpace;
+use agentbus_api::FencedSpaceId;
 use agentbus_api::FencedWriteOutcome;
 use agentbus_api::WriteCacheError;
 use agentbus_api::WriteCacheResult;
@@ -24,28 +25,38 @@ fn map_error(error: ConditionalWriteError) -> WriteCacheError {
     }
 }
 
-/// Persists one tenure's pending entries into `backing` with `write_fenced`
-/// concurrently, calling `reclaim` after each one persists. An entry that
+/// Persists one tenure's pending entries into `backing` with `write_fenced`,
+/// each into its own space under its own fence, concurrently, calling
+/// `reclaim` after each one persists. An entry that
 /// cannot be persisted or reclaimed stays pending without stopping the others,
 /// and once every entry has been tried, the first such entry's error, in the
 /// order given, is returned.
 pub async fn persist_all<C, R, Fut>(
     backing: &C,
-    space_id: &str,
-    fence: &WriteFence,
-    entries: impl IntoIterator<Item = (u64, Bytes)>,
+    entries: impl IntoIterator<Item = (FencedSpaceId, u64, Bytes)>,
     reclaim: R,
 ) -> WriteCacheResult<()>
 where
     C: FencedConditionalWriteSpace + Clone,
-    R: Fn(u64, Bytes) -> Fut,
+    R: Fn(FencedSpaceId, u64, Bytes) -> Fut,
     Fut: std::future::Future<Output = WriteCacheResult<()>>,
 {
     let reclaim = &reclaim;
-    futures::future::join_all(entries.into_iter().map(|(address, value)| async move {
-        persist(backing, space_id, fence, address, value.clone()).await?;
-        reclaim(address, value).await
-    }))
+    futures::future::join_all(
+        entries
+            .into_iter()
+            .map(|(target, address, value)| async move {
+                persist(
+                    backing,
+                    &target.space_id,
+                    &target.fence,
+                    address,
+                    value.clone(),
+                )
+                .await?;
+                reclaim(target, address, value).await
+            }),
+    )
     .await
     .into_iter()
     .collect()
