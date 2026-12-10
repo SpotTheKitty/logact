@@ -168,8 +168,7 @@ pub trait ScriptedFenceFixture: ConformanceFixture {
 
     fn behavior(&self) -> Behavior;
 
-    /// Sets code to run once in the middle of a fenced write. The fixture's
-    /// [`Behavior`] decides when.
+    /// Sets code to run once at the point selected by [`Behavior`].
     fn set_hook(&self, hook: impl Future<Output = ()> + 'static);
 
     /// How many fenced writes all writers have attempted so far.

@@ -17,6 +17,7 @@ mod defs {
     use agentbus_api::Clock;
     use agentbus_api::ConditionalWriteSpace;
     use agentbus_api::FencedConditionalWriteSpace;
+    use agentbus_api::FencedWriteOutcome;
     use agentbus_api::WriteOnceError;
     use agentbus_api::WriteOnceSpace;
     use agentbus_api::environment::Environment;
@@ -53,6 +54,44 @@ mod defs {
         for (address, value) in [(0, "first"), (1, "second"), (2, "first again")] {
             ensure!(second.read("bus", address).await? == Some(Bytes::from(value)));
         }
+        Ok(())
+    }
+
+    #[scenario_for(agentbus_tests::write_once_space::fixtures::ScriptedFencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture, agentbus_tests::impls::scripted_fenced_space::AfterQuery>, suffix = wos_fenced_query, sim_only)]
+    pub async fn run_queries_retry_after_a_takeover<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteOnceSpaceTestFixture<Env = Simulator> + ScriptedFenceFixture,
+    {
+        let reader = fixture.create_impl();
+        let take_over_after_query = |space_id: &'static str| {
+            let mut backing = fixture.backing();
+            fixture.set_hook(async move {
+                let old = backing
+                    .read_fence(space_id)
+                    .await
+                    .expect("read the fence")
+                    .expect("the query should have acquired a view");
+                let new = backing
+                    .write_fence(space_id, Some(old.version), Bytes::new())
+                    .await
+                    .expect("write the fence")
+                    .expect("the competing writer should win the takeover");
+                let outcome = backing
+                    .write_fenced(space_id, 0, None, Bytes::from_static(b"new"), new)
+                    .await
+                    .expect("write under the new fence");
+                assert!(matches!(outcome, FencedWriteOutcome::Written(_)));
+            });
+        };
+
+        take_over_after_query("read");
+        assert_eq!(
+            reader.read("read", 0).await?,
+            Some(Bytes::from_static(b"new"))
+        );
+
+        take_over_after_query("tail");
+        assert_eq!(reader.tail("tail", 1).await?, 1);
         Ok(())
     }
 

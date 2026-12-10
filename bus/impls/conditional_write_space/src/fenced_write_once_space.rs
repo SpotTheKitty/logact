@@ -11,8 +11,6 @@ use std::rc::Rc;
 
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::FencedConditionalWriteSpace;
-use agentbus_api::FencedWriteOutcome;
-use agentbus_api::WriteFence;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -21,66 +19,51 @@ use bytes::Bytes;
 use futures_intrusive::sync::LocalMutex;
 use lru::LruCache;
 
+mod view;
+
+use self::view::View;
+use self::view::ViewOutcome;
+
 const MAX_CACHED_SPACES: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
 
-/// How many fenced writes one `write` tries before giving up. A writer whose
-/// cached fence is stale needs two: the first fails, and the second runs after
-/// taking the fence back. The third covers one more lost race.
+/// How many times an operation can attempt to acquire and use a view.
 pub const MAX_ATTEMPTS: usize = 3;
 
-/// The fence this writer holds in each space. A space's mutex makes takeovers
-/// and invalidations in that space happen one at a time. If a space is
-/// evicted, its next write just takes the fence over again.
-type Fences = LruCache<String, Rc<LocalMutex<Option<WriteFence>>>>;
+/// Each space's mutex serializes takeovers and invalidations on this writer.
+type ViewSlot<C> = Rc<LocalMutex<Option<Rc<View<C>>>>>;
+type Views<C> = LruCache<String, ViewSlot<C>>;
 
-/// A write-once space where each space is written by one writer at a time,
-/// enforced with the space's fence slot.
+/// A write-once space with one view per bus, identified by its fence version.
 ///
-/// `write` takes the space's fence, unless this writer already holds it, then
-/// inserts the value with a fenced write and returns once the insert is stored,
-/// so an acknowledged write is durable. Taking the fence doesn't wait for the
-/// previous holder: from then on, the fence check rejects that writer's writes,
-/// however late they arrive, and it takes the fence back on its own next write.
-/// Writers that alternate on a space still make progress, but each switch costs
-/// a takeover, so route each space to one writer.
+/// Operations take the fence when this writer has no view. Writes check the
+/// view's version atomically with the insert. Reads and tail check it after
+/// querying backing storage. On fence loss, operations try a new view up to
+/// [`MAX_ATTEMPTS`] times.
 ///
-/// Clones of a writer share its fences; separately constructed writers compete
-/// for them. The fence is stored outside the address range, and values are
-/// stored exactly as [`WriteOnceSpaceAdapter`] stores them, so plain readers
-/// and writers can share a space with fenced writers. An insert by a plain
-/// writer shows up as `AddressAlreadyExists`.
+/// A write returns success after backing storage confirms the insert.
 ///
-/// Each `write` makes one attempt and returns transient errors unchanged; wrap
-/// the space in a retrying layer to retry them. If other writers keep taking
-/// the fence, `write` gives up after [`MAX_ATTEMPTS`] tries and returns
-/// `BackendUnavailable`: nothing was written, so the caller can back off and
-/// retry.
+/// Clones share their views. Separately constructed writers can take the fence
+/// from each other, so route operations for a space to the same writer. The
+/// fence is outside the address range, and values use the same format as
+/// [`WriteOnceSpaceAdapter`].
 ///
 /// [`WriteOnceSpaceAdapter`]: crate::WriteOnceSpaceAdapter
+#[derive(Clone)]
 pub struct FencedWriteOnceSpace<C> {
     inner: C,
-    fences: Rc<RefCell<Fences>>,
-}
-
-impl<C: Clone> Clone for FencedWriteOnceSpace<C> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: self.inner.clone(),
-            fences: self.fences.clone(),
-        }
-    }
+    views: Rc<RefCell<Views<C>>>,
 }
 
 impl<C> FencedWriteOnceSpace<C> {
     pub fn new(inner: C) -> Self {
         Self {
             inner,
-            fences: Rc::new(RefCell::new(LruCache::new(MAX_CACHED_SPACES))),
+            views: Rc::new(RefCell::new(LruCache::new(MAX_CACHED_SPACES))),
         }
     }
 
-    fn space(&self, space_id: &str) -> Rc<LocalMutex<Option<WriteFence>>> {
-        self.fences
+    fn get_or_insert_view_slot(&self, space_id: &str) -> ViewSlot<C> {
+        self.views
             .borrow_mut()
             .get_or_insert(space_id.to_owned(), || Rc::new(LocalMutex::new(None, true)))
             .clone()
@@ -102,25 +85,13 @@ fn map_error(error: ConditionalWriteError) -> WriteOnceError {
     }
 }
 
-/// Maps errors from the fenced write of the caller's value. A conflict becomes
-/// `AmbiguousWrite`: the backend client may have retried internally, and an
-/// earlier attempt may have committed.
-fn map_write_error(error: ConditionalWriteError, address: u64) -> WriteOnceError {
-    match error {
-        ConditionalWriteError::TransactionConflict(_) => WriteOnceError::AmbiguousWrite(address),
-        error => map_error(error),
-    }
-}
-
 impl<C: FencedConditionalWriteSpace + Clone> FencedWriteOnceSpace<C> {
-    /// The fence this writer holds in `space_id`, taking it over if needed.
-    /// Returns `None` if another writer replaced the fence in the middle of
-    /// the takeover.
-    async fn acquire(&self, space_id: &str) -> WriteOnceResult<Option<WriteFence>> {
-        let space = self.space(space_id);
-        let mut held = space.lock().await;
-        if let Some(fence) = held.as_ref() {
-            return Ok(Some(fence.clone()));
+    /// Returns `None` if another writer won the race to install a fence.
+    async fn acquire(&self, space_id: &str) -> WriteOnceResult<Option<Rc<View<C>>>> {
+        let view_slot = self.get_or_insert_view_slot(space_id);
+        let mut installed = view_slot.lock().await;
+        if let Some(view) = installed.as_ref() {
+            return Ok(Some(view.clone()));
         }
         let mut inner = self.inner.clone();
         let observed = inner.read_fence(space_id).await.map_err(map_error)?;
@@ -128,58 +99,59 @@ impl<C: FencedConditionalWriteSpace + Clone> FencedWriteOnceSpace<C> {
             .write_fence(space_id, observed.map(|entry| entry.version), Bytes::new())
             .await
             .map_err(map_error)?;
-        held.clone_from(&fence);
-        Ok(fence)
+        *installed = fence.map(|fence| Rc::new(View::new(inner, Rc::from(space_id), fence)));
+        Ok(installed.clone())
     }
 
-    /// Drops the cached fence if it is still `stale`. If a clone has already
-    /// replaced it with a newer fence, keeps that one.
-    async fn invalidate(&self, space_id: &str, stale: &WriteFence) {
-        let space = self.space(space_id);
-        let mut held = space.lock().await;
-        if held.as_ref() == Some(stale) {
-            *held = None;
+    async fn invalidate(&self, space_id: &str, stale: &Rc<View<C>>) {
+        let view_slot = self.get_or_insert_view_slot(space_id);
+        let mut installed = view_slot.lock().await;
+        if installed
+            .as_ref()
+            .is_some_and(|view| Rc::ptr_eq(view, stale))
+        {
+            *installed = None;
         }
+    }
+
+    async fn with_view<T>(
+        &self,
+        space_id: &str,
+        operation: impl AsyncFn(&View<C>) -> WriteOnceResult<ViewOutcome<T>>,
+    ) -> WriteOnceResult<T> {
+        for _ in 0..MAX_ATTEMPTS {
+            let Some(view) = self.acquire(space_id).await? else {
+                continue;
+            };
+            match operation(&view).await? {
+                ViewOutcome::Success(value) => return Ok(value),
+                ViewOutcome::Fenced => self.invalidate(space_id, &view).await,
+            }
+        }
+        Err(WriteOnceError::BackendUnavailable(anyhow!(
+            "could not hold the fence of space {space_id} on any of {MAX_ATTEMPTS} attempts"
+        )))
     }
 }
 
 impl<C: FencedConditionalWriteSpace + Clone + 'static> WriteOnceSpace for FencedWriteOnceSpace<C> {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
-        let mut inner = self.inner.clone();
-        for _ in 0..MAX_ATTEMPTS {
-            let Some(fence) = self.acquire(space_id).await? else {
-                continue;
-            };
-            let outcome = inner
-                .write_fenced(space_id, address, None, value.clone(), fence.clone())
-                .await
-                .map_err(|error| map_write_error(error, address))?;
-            match outcome {
-                FencedWriteOutcome::Written(_) => return Ok(()),
-                FencedWriteOutcome::FenceMismatch => self.invalidate(space_id, &fence).await,
-                FencedWriteOutcome::AddressConflict => {
-                    return Err(WriteOnceError::AddressAlreadyExists(address));
-                }
-            }
-        }
-        Err(WriteOnceError::BackendUnavailable(anyhow!(
-            "gave up writing address {address} of space {space_id}: other writers took the fence on all {MAX_ATTEMPTS} tries"
-        )))
+        self.with_view(space_id, async |view| {
+            view.write(address, value.clone()).await
+        })
+        .await
     }
 
     async fn read(&self, space_id: &str, address: u64) -> WriteOnceResult<Option<Bytes>> {
-        Ok(self
-            .inner
-            .read(space_id, address)
+        self.with_view(space_id, async |view| view.read(address).await)
             .await
-            .map_err(map_error)?
-            .map(|stored| stored.value))
     }
 
     async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
-        self.inner
-            .tail(space_id, window_size)
+        if window_size == 0 {
+            return Err(WriteOnceError::ZeroWindowSize);
+        }
+        self.with_view(space_id, async |view| view.tail(window_size).await)
             .await
-            .map_err(map_error)
     }
 }

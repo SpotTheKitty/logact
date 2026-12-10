@@ -6,8 +6,7 @@
  */
 
 //! A test wrapper around a fenced conditional write space that lets a
-//! scenario run code in the middle of a fenced write, or make fenced writes
-//! fail.
+//! scenario run code during an operation or make fenced writes fail.
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -26,11 +25,10 @@ use agentbus_api::WriteFence;
 use anyhow::anyhow;
 use bytes::Bytes;
 
-/// Code a scenario wants to run once, in the middle of a fenced write. The
-/// [`Behavior`] decides exactly when.
+/// Code to run once at the point selected by [`Behavior`].
 pub type Hook = Rc<RefCell<Option<Pin<Box<dyn Future<Output = ()>>>>>>;
 
-/// How [`ScriptedFencedSpace`] handles fenced writes.
+/// The operation to intercept and how it behaves.
 #[derive(Clone, Copy, Debug)]
 pub enum Behavior {
     /// Pass fenced writes through, running the hook just before the next one.
@@ -46,6 +44,8 @@ pub enum Behavior {
     /// Reject every fenced write with `FenceMismatch`, as if the fence expired
     /// or another writer took it just before each write arrived.
     LoseFence,
+    /// Run the hook after the backing read or tail has collected its result.
+    AfterQuery,
 }
 
 /// Picks a [`Behavior`] through a type parameter, because `#[scenario_for]`
@@ -58,6 +58,7 @@ pub struct Forward;
 pub struct Conflict<const APPLIED: bool>;
 pub struct ReadBack;
 pub struct LoseFence;
+pub struct AfterQuery;
 
 impl FenceScript for Forward {
     const BEHAVIOR: Behavior = Behavior::Forward;
@@ -75,9 +76,12 @@ impl FenceScript for LoseFence {
     const BEHAVIOR: Behavior = Behavior::LoseFence;
 }
 
-/// Wraps a fenced space and handles its fenced writes as `behavior` says;
-/// everything else passes through. Clones share the hook and the count of
-/// fenced writes.
+impl FenceScript for AfterQuery {
+    const BEHAVIOR: Behavior = Behavior::AfterQuery;
+}
+
+/// Wraps a fenced space to inject the selected behavior. Clones share
+/// the hook and the count of fenced writes.
 #[derive(Clone)]
 pub struct ScriptedFencedSpace<C> {
     inner: C,
@@ -106,7 +110,11 @@ impl<C> ScriptedFencedSpace<C> {
 
 impl<C: ConditionalWriteSpace> ConditionalWriteSpace for ScriptedFencedSpace<C> {
     async fn tail(&self, space_id: &str, window_size: u64) -> ConditionalWriteResult<u64> {
-        self.inner.tail(space_id, window_size).await
+        let result = self.inner.tail(space_id, window_size).await;
+        if matches!(self.behavior, Behavior::AfterQuery) {
+            self.run_hook().await;
+        }
+        result
     }
 
     async fn write(
@@ -126,7 +134,11 @@ impl<C: ConditionalWriteSpace> ConditionalWriteSpace for ScriptedFencedSpace<C> 
         space_id: &str,
         address: u64,
     ) -> ConditionalWriteResult<Option<VersionedValue>> {
-        self.inner.read(space_id, address).await
+        let result = self.inner.read(space_id, address).await;
+        if matches!(self.behavior, Behavior::AfterQuery) {
+            self.run_hook().await;
+        }
+        result
     }
 }
 
@@ -187,6 +199,11 @@ impl<C: FencedConditionalWriteSpace> FencedConditionalWriteSpace for ScriptedFen
                 } else {
                     FencedWriteOutcome::FenceMismatch
                 })
+            }
+            Behavior::AfterQuery => {
+                self.inner
+                    .write_fenced(space_id, address, expected_version, value, fence)
+                    .await
             }
             Behavior::LoseFence => Ok(FencedWriteOutcome::FenceMismatch),
         }

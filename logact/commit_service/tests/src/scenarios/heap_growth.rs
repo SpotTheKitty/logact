@@ -100,7 +100,8 @@ mod defs {
         reuse_id: bool,
     ) -> Result<()> {
         for id in ids {
-            let id = if reuse_id { 0 } else { id };
+            // Exceed the view cache capacity while bounding the simulator's fence table.
+            let id = if reuse_id { 0 } else { id % 32_768 };
             let response = bus
                 .poll(PollRequest {
                     bus_id: Some(BusId {
@@ -183,7 +184,8 @@ mod defs {
         Ok(())
     }
 
-    #[scenario(sim_only)]
+    // Pin each bus to one replica so live fence versions stabilize.
+    #[scenario(sim_only, sticky = 1.0)]
     pub async fn run_test_empty_bus_polls_do_not_grow_retained_heap<
         F: CommitServiceTestFixture<Env = Simulator, Impl: 'static>,
     >(
