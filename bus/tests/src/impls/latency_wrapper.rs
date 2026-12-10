@@ -21,9 +21,6 @@ use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
 use agentbus_api::RequestContext;
 use agentbus_api::RequestGate;
-use agentbus_api::TailError;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
 use agentbus_api::WriteFence;
@@ -127,16 +124,14 @@ impl<T: AgentBus + 'static> AgentBus for LatencyWrapper<T> {
     }
 }
 
-impl<T: TailableSpace + 'static> TailableSpace for LatencyWrapper<T> {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl<T: WriteOnceSpace + Clone + 'static> WriteOnceSpace for LatencyWrapper<T> {
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
         let space_id = space_id.to_owned();
         self.call(async move |space| space.tail(&space_id, window_size).await)
             .await
-            .unwrap_or_else(|| Err(TailError::BackendUnavailable(TIMEOUT_MESSAGE.to_string())))
+            .unwrap_or_else(|| Err(WriteOnceError::BackendUnavailable(anyhow!(TIMEOUT_MESSAGE))))
     }
-}
 
-impl<T: WriteOnceSpace + Clone + 'static> WriteOnceSpace for LatencyWrapper<T> {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         let space_id = space_id.to_owned();
         self.call_mut(async move |mut space| space.write(&space_id, address, value).await)
@@ -153,6 +148,17 @@ impl<T: WriteOnceSpace + Clone + 'static> WriteOnceSpace for LatencyWrapper<T> {
 }
 
 impl<T: ConditionalWriteSpace + Clone + 'static> ConditionalWriteSpace for LatencyWrapper<T> {
+    async fn tail(&self, space_id: &str, window_size: u64) -> ConditionalWriteResult<u64> {
+        let space_id = space_id.to_owned();
+        self.call(async move |space| space.tail(&space_id, window_size).await)
+            .await
+            .unwrap_or_else(|| {
+                Err(ConditionalWriteError::BackendUnavailable(anyhow!(
+                    TIMEOUT_MESSAGE
+                )))
+            })
+    }
+
     async fn write(
         &mut self,
         space_id: &str,

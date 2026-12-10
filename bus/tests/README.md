@@ -31,7 +31,7 @@ The reusable core lives in a separate crate, `bus/testing/conformance` (+ the
 
 ## Suites
 
-This crate hosts the **AgentBus** suite at the crate root, plus three
+This crate hosts the **AgentBus** suite at the crate root, plus
 abstraction suites as modules — each its own `define_driver!` (module arm):
 
 | Suite | Module root | Fixtures |
@@ -39,7 +39,6 @@ abstraction suites as modules — each its own `define_driver!` (module arm):
 | AgentBus | `lib.rs` (full arm) | `variants.rs` (`agentbus_fixtures!`) |
 | ConditionalWriteSpace | `conditional_write_space.rs` | `conditional_write_space/variants.rs` |
 | WriteOnceSpace | `write_once_space.rs` | `write_once_space/variants.rs` |
-| TailableSpace | `tailable_space.rs` | `tailable_space/variants.rs` |
 
 Each suite keeps its scenarios in `<suite>/scenarios/` and its fixtures in
 `<suite>/fixtures.rs`. AgentBus, being the crate-root suite, keeps these at the top
@@ -68,7 +67,7 @@ the suite's `scenario_mods = [..]`.
 
 **A fixture:** add one line to the suite's `variants.rs` registry,
 `[FixtureType, suffix, sim|integration]`. Sim suffixes are suite-prefixed
-(`cws_` / `wos_` / `tail_` / `bus_`) to keep names unique in the shared
+(`cws_` / `wos_` / `bus_`) to keep names unique in the shared
 `sim_tests` binary.
 
 ## Non-conformance tests

@@ -15,8 +15,6 @@
 use bytes::Bytes;
 use thiserror::Error;
 
-use crate::tailable_space::TailableSpace;
-
 #[derive(Error, Debug)]
 pub enum ConditionalWriteError {
     #[error("transaction conflict")]
@@ -27,6 +25,8 @@ pub enum ConditionalWriteError {
     BackendUnavailable(#[source] anyhow::Error),
     #[error("internal error")]
     InternalError(#[source] anyhow::Error),
+    #[error("window_size must be at least 1")]
+    ZeroWindowSize,
 }
 
 pub type ConditionalWriteResult<T> = std::result::Result<T, ConditionalWriteError>;
@@ -43,7 +43,7 @@ pub struct VersionedValue {
 }
 
 /// A versioned address space with conditional write (compare-and-swap) semantics.
-pub trait ConditionalWriteSpace: TailableSpace {
+pub trait ConditionalWriteSpace {
     /// Conditionally write a value to the given address within a space.
     ///
     /// Succeeds only if the current version at `address` matches
@@ -66,6 +66,15 @@ pub trait ConditionalWriteSpace: TailableSpace {
         space_id: &str,
         address: u64,
     ) -> impl std::future::Future<Output = ConditionalWriteResult<Option<VersionedValue>>>;
+
+    /// Return the contiguous tail, as in [`WriteOnceSpace::tail`](crate::WriteOnceSpace::tail).
+    ///
+    /// Returns [`ConditionalWriteError::ZeroWindowSize`] for a zero window.
+    fn tail(
+        &self,
+        space_id: &str,
+        window_size: u64,
+    ) -> impl std::future::Future<Output = ConditionalWriteResult<u64>>;
 }
 
 /// A space's fence slot as read or written. `write_fenced` checks only

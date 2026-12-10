@@ -10,9 +10,6 @@ use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
-use agentbus_api::TailError;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
 use agentbus_api::WriteFence;
@@ -84,10 +81,10 @@ fn try_version_to_u64(v: &Version) -> Option<u64> {
     Some(u64::from_be_bytes(bytes))
 }
 
-impl TailableSpace for DynamoConditionalWriteSpace {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl ConditionalWriteSpace for DynamoConditionalWriteSpace {
+    async fn tail(&self, space_id: &str, window_size: u64) -> ConditionalWriteResult<u64> {
         if window_size == 0 {
-            return Err(TailError::ZeroWindowSize);
+            return Err(ConditionalWriteError::ZeroWindowSize);
         }
 
         let result = self
@@ -105,7 +102,9 @@ impl TailableSpace for DynamoConditionalWriteSpace {
             .limit(window_size as i32)
             .send()
             .await
-            .map_err(|e| TailError::BackendUnavailable(e.into_service_error().to_string()))?;
+            .map_err(|e| {
+                ConditionalWriteError::BackendUnavailable(e.into_service_error().into())
+            })?;
 
         let written: std::collections::HashSet<u64> = result
             .items()
@@ -127,6 +126,25 @@ impl TailableSpace for DynamoConditionalWriteSpace {
         Ok((window_start..end)
             .find(|addr| !written.contains(addr))
             .unwrap_or(end))
+    }
+
+    async fn write(
+        &mut self,
+        space_id: &str,
+        address: u64,
+        expected_version: Option<Version>,
+        value: Bytes,
+    ) -> ConditionalWriteResult<Option<Version>> {
+        self.put_entry(space_id, address.to_string(), expected_version, value)
+            .await
+    }
+
+    async fn read(
+        &self,
+        space_id: &str,
+        address: u64,
+    ) -> ConditionalWriteResult<Option<VersionedValue>> {
+        self.get_entry(space_id, address.to_string()).await
     }
 }
 
@@ -212,27 +230,6 @@ impl DynamoConditionalWriteSpace {
         };
 
         Ok(Some(VersionedValue { version, value }))
-    }
-}
-
-impl ConditionalWriteSpace for DynamoConditionalWriteSpace {
-    async fn write(
-        &mut self,
-        space_id: &str,
-        address: u64,
-        expected_version: Option<Version>,
-        value: Bytes,
-    ) -> ConditionalWriteResult<Option<Version>> {
-        self.put_entry(space_id, address.to_string(), expected_version, value)
-            .await
-    }
-
-    async fn read(
-        &self,
-        space_id: &str,
-        address: u64,
-    ) -> ConditionalWriteResult<Option<VersionedValue>> {
-        self.get_entry(space_id, address.to_string()).await
     }
 }
 

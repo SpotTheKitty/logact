@@ -10,11 +10,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use agentbus_api::Environment;
-use agentbus_api::TailError;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::TtlCheck;
 use agentbus_api::WallClockTtl;
+use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
 use bytes::Bytes;
@@ -59,10 +57,10 @@ impl InMemoryWriteOnceSpace {
     }
 }
 
-impl TailableSpace for InMemoryWriteOnceSpace {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl WriteOnceSpace for InMemoryWriteOnceSpace {
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
         if window_size == 0 {
-            return Err(TailError::ZeroWindowSize);
+            return Err(WriteOnceError::ZeroWindowSize);
         }
 
         Ok(self
@@ -70,9 +68,7 @@ impl TailableSpace for InMemoryWriteOnceSpace {
             .borrow()
             .tail(space_id, window_size, self.check()))
     }
-}
 
-impl WriteOnceSpace for InMemoryWriteOnceSpace {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         self.state
             .borrow_mut()

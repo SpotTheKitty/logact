@@ -9,8 +9,6 @@ use std::rc::Rc;
 
 use agentbus_api::Environment;
 use agentbus_api::FencedConditionalWriteSpace;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
 use bytes::Bytes;
@@ -48,16 +46,14 @@ impl<C: Clone> Clone for FlaggedWriteOnceSpace<C> {
     }
 }
 
-impl<C: FencedConditionalWriteSpace + Clone + 'static> TailableSpace for FlaggedWriteOnceSpace<C> {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl<C: FencedConditionalWriteSpace + Clone + 'static> WriteOnceSpace for FlaggedWriteOnceSpace<C> {
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
         match self {
             Self::Plain(space) => space.tail(space_id, window_size).await,
             Self::Fenced(space) => space.tail(space_id, window_size).await,
         }
     }
-}
 
-impl<C: FencedConditionalWriteSpace + Clone + 'static> WriteOnceSpace for FlaggedWriteOnceSpace<C> {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         match self {
             Self::Plain(space) => space.write(space_id, address, value).await,

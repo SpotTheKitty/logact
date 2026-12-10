@@ -11,8 +11,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -44,13 +42,11 @@ impl<W> AmbiguousOnceWriteOnceSpace<W> {
     }
 }
 
-impl<W: WriteOnceSpace> TailableSpace for AmbiguousOnceWriteOnceSpace<W> {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl<W: WriteOnceSpace> WriteOnceSpace for AmbiguousOnceWriteOnceSpace<W> {
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
         self.inner.tail(space_id, window_size).await
     }
-}
 
-impl<W: WriteOnceSpace> WriteOnceSpace for AmbiguousOnceWriteOnceSpace<W> {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         if self.ambiguous_next_write.replace(false) {
             if self.apply_ambiguous_write {
@@ -120,19 +116,15 @@ impl<W: WriteOnceSpace + Clone, LatencyMs: Distribution<u64>>
 }
 
 impl<W: WriteOnceSpace + Clone + 'static, LatencyMs: Distribution<u64> + Clone + 'static>
-    TailableSpace for FaultInjectingWriteOnceSpace<W, LatencyMs>
+    WriteOnceSpace for FaultInjectingWriteOnceSpace<W, LatencyMs>
 {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
         let ms = self.env.with_rng(|rng| self.read_latency_ms.sample(rng));
         self.env.sleep(Duration::from_millis(ms)).await;
 
         self.inner.tail(space_id, window_size).await
     }
-}
 
-impl<W: WriteOnceSpace + Clone + 'static, LatencyMs: Distribution<u64> + Clone + 'static>
-    WriteOnceSpace for FaultInjectingWriteOnceSpace<W, LatencyMs>
-{
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         let ms = self.env.with_rng(|rng| self.write_latency_ms.sample(rng));
         self.env.sleep(Duration::from_millis(ms)).await;
@@ -193,13 +185,11 @@ mod tests {
         conflict_next_write: Rc<Cell<bool>>,
     }
 
-    impl TailableSpace for ConflictingSpace {
-        async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+    impl ConditionalWriteSpace for ConflictingSpace {
+        async fn tail(&self, space_id: &str, window_size: u64) -> ConditionalWriteResult<u64> {
             self.inner.tail(space_id, window_size).await
         }
-    }
 
-    impl ConditionalWriteSpace for ConflictingSpace {
         async fn write(
             &mut self,
             space_id: &str,

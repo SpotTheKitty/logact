@@ -20,6 +20,7 @@ mod defs {
     use anyhow::bail;
     use anyhow::ensure;
     use bytes::Bytes;
+    use rand::RngExt as _;
 
     use crate::simulator::Simulator;
     use crate::write_once_space::fixtures::WriteOnceSpaceTestFixture;
@@ -58,6 +59,82 @@ mod defs {
             ),
             "a write to written address {address} should lose, got {result:?}"
         );
+    }
+
+    /// Check how tail advances on fresh writes and stops at the first gap.
+    #[scenario]
+    pub async fn run_test_tail<F: WriteOnceSpaceTestFixture>(fixture: &F) -> Result<()> {
+        let reader = fixture.create_impl();
+        let mut writer = fixture.create_impl();
+
+        assert_eq!(reader.tail(DEFAULT_SPACE, 10).await?, 0);
+
+        write_to_win(&mut writer, DEFAULT_SPACE, 0, "a").await?;
+        assert_eq!(reader.tail(DEFAULT_SPACE, 10).await?, 1);
+
+        write_to_win(&mut writer, DEFAULT_SPACE, 1, "b").await?;
+        assert_eq!(reader.tail(DEFAULT_SPACE, 10).await?, 2);
+
+        assert_lost(writer.write(DEFAULT_SPACE, 0, Bytes::from("a2")).await, 0);
+        assert_eq!(reader.tail(DEFAULT_SPACE, 10).await?, 2);
+
+        write_to_win(&mut writer, DEFAULT_SPACE, 3, "d").await?;
+        assert_eq!(reader.tail(DEFAULT_SPACE, 10).await?, 2);
+
+        Ok(())
+    }
+
+    /// Check tail against the first hole in a random pattern of writes.
+    #[scenario]
+    pub async fn run_test_tail_with_holes<F: WriteOnceSpaceTestFixture>(fixture: &F) -> Result<()> {
+        let reader = fixture.create_impl();
+        let mut writer = fixture.create_impl();
+        let env = fixture.get_env();
+
+        const NUM_ADDRESSES: u64 = 50;
+        let mut written = vec![false; NUM_ADDRESSES as usize];
+        for address in 0..NUM_ADDRESSES {
+            if env.with_rng(|rng| rng.random_bool(0.7)) {
+                write_to_win(&mut writer, DEFAULT_SPACE, address, "value").await?;
+                written[address as usize] = true;
+            }
+        }
+
+        let contiguous_tail = written.iter().position(|&w| !w).unwrap_or(written.len()) as u64;
+        let non_contiguous_tail = written
+            .iter()
+            .rposition(|&w| w)
+            .map(|i| i as u64 + 1)
+            .unwrap_or(0);
+        let window_size = non_contiguous_tail.saturating_sub(contiguous_tail).max(1);
+
+        assert_eq!(
+            reader.tail(DEFAULT_SPACE, window_size).await?,
+            contiguous_tail
+        );
+        Ok(())
+    }
+
+    /// Check that a zero window is rejected on empty and populated spaces.
+    #[scenario]
+    pub async fn run_test_tail_rejects_zero_window<F: WriteOnceSpaceTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        let reader = fixture.create_impl();
+        let mut writer = fixture.create_impl();
+
+        assert!(matches!(
+            reader.tail(DEFAULT_SPACE, 0).await,
+            Err(WriteOnceError::ZeroWindowSize)
+        ));
+
+        write_to_win(&mut writer, DEFAULT_SPACE, 0, "a").await?;
+        assert!(matches!(
+            reader.tail(DEFAULT_SPACE, 0).await,
+            Err(WriteOnceError::ZeroWindowSize)
+        ));
+
+        Ok(())
     }
 
     /// Test basic write then read cycle.

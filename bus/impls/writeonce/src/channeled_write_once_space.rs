@@ -10,9 +10,6 @@
 //! This allows multiple frontends to share a single WriteOnceSpace backend,
 //! enabling testing of contention and retry-on-conflict scenarios.
 
-use agentbus_api::TailError;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -41,7 +38,7 @@ enum Message {
     Tail {
         space_id: String,
         window_size: u64,
-        response_tx: oneshot::Sender<TailResult<u64>>,
+        response_tx: oneshot::Sender<WriteOnceResult<u64>>,
     },
 }
 
@@ -112,7 +109,7 @@ impl ChanneledWriteOnceSpace {
     }
 
     /// Helper for tail calls.
-    async fn call_tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+    async fn call_tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
         let (response_tx, response_rx) = oneshot::channel();
 
         self.tx
@@ -121,23 +118,21 @@ impl ChanneledWriteOnceSpace {
                 window_size,
                 response_tx,
             })
-            .map_err(|e| TailError::BackendUnavailable(e.to_string()))?;
+            .map_err(|e| WriteOnceError::BackendUnavailable(AnyhowError::new(e)))?;
 
         response_rx
             .await
-            .unwrap_or(Err(TailError::BackendUnavailable(
-                "channel closed".to_string(),
-            )))
-    }
-}
-
-impl TailableSpace for ChanneledWriteOnceSpace {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
-        self.call_tail(space_id, window_size).await
+            .unwrap_or(Err(WriteOnceError::BackendUnavailable(anyhow!(
+                "channel closed"
+            ))))
     }
 }
 
 impl WriteOnceSpace for ChanneledWriteOnceSpace {
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
+        self.call_tail(space_id, window_size).await
+    }
+
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         self.call_write(space_id, address, value).await
     }

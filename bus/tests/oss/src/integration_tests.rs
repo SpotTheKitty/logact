@@ -15,10 +15,6 @@ use agentbus_tests::conditional_write_space_emit_integration;
 use agentbus_tests::conditional_write_space_scenarios;
 use agentbus_tests::fixtures::IntegrationFixture;
 use agentbus_tests::fixtures::WriteOnceAgentBusV2GenericFixture;
-use agentbus_tests::tailable_space::fixtures::CwsTailableFixture;
-use agentbus_tests::tailable_space::fixtures::WosTailableFixture;
-use agentbus_tests::tailable_space_emit_integration;
-use agentbus_tests::tailable_space_scenarios;
 use agentbus_tests::write_once_space::fixtures::FencedWriteOnceSpaceFixture;
 use agentbus_tests::write_once_space::fixtures::WriteOnceAdapterFixture;
 use agentbus_tests::write_once_space_emit_integration;
@@ -49,12 +45,4 @@ write_once_space_scenarios!(write_once_space_emit_integration, wos_fenced_dynamo
 // =============================================================================
 
 conditional_write_space_scenarios!(conditional_write_space_emit_integration, cws_dynamo, DynamoConditionalWriteSpaceFixture);
-
-// =============================================================================
-// TailableSpace tests
-// =============================================================================
-
-tailable_space_scenarios!(tailable_space_emit_integration, wos_dynamo, WosTailableFixture<WriteOnceAdapterFixture<DynamoConditionalWriteSpaceFixture>>);
-tailable_space_scenarios!(tailable_space_emit_integration, tail_wos_fenced_dynamo, WosTailableFixture<FencedWriteOnceSpaceFixture<DynamoConditionalWriteSpaceFixture>>);
-tailable_space_scenarios!(tailable_space_emit_integration, cws_dynamo, CwsTailableFixture<DynamoConditionalWriteSpaceFixture>);
 }

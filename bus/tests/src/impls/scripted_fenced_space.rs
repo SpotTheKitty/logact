@@ -20,8 +20,6 @@ use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
 use agentbus_api::WriteFence;
@@ -106,13 +104,11 @@ impl<C> ScriptedFencedSpace<C> {
     }
 }
 
-impl<C: TailableSpace> TailableSpace for ScriptedFencedSpace<C> {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl<C: ConditionalWriteSpace> ConditionalWriteSpace for ScriptedFencedSpace<C> {
+    async fn tail(&self, space_id: &str, window_size: u64) -> ConditionalWriteResult<u64> {
         self.inner.tail(space_id, window_size).await
     }
-}
 
-impl<C: ConditionalWriteSpace> ConditionalWriteSpace for ScriptedFencedSpace<C> {
     async fn write(
         &mut self,
         space_id: &str,

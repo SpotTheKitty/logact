@@ -13,8 +13,6 @@ use std::time::Duration;
 use agentbus_api::Clock;
 use agentbus_api::Environment;
 use agentbus_api::MonotonicInstant;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
 use bytes::Bytes;
@@ -171,13 +169,11 @@ impl<W> CachingWriteOnceSpace<W> {
     }
 }
 
-impl<W: TailableSpace> TailableSpace for CachingWriteOnceSpace<W> {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl<W: WriteOnceSpace> WriteOnceSpace for CachingWriteOnceSpace<W> {
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
         self.inner.tail(space_id, window_size).await
     }
-}
 
-impl<W: WriteOnceSpace> WriteOnceSpace for CachingWriteOnceSpace<W> {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         let expires_at = {
             let cache = self.cache.borrow();
@@ -219,7 +215,6 @@ mod tests {
     use std::cell::Cell;
 
     use agentbus_api::RealEnvironment;
-    use agentbus_api::TailError;
     use agentbus_api::WriteOnceError;
     use futures::executor::block_on;
 
@@ -236,14 +231,12 @@ mod tests {
         fail_next_read: Rc<Cell<bool>>,
     }
 
-    impl TailableSpace for CountingSpace {
-        async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+    impl WriteOnceSpace for CountingSpace {
+        async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
             self.tails.set(self.tails.get() + 1);
             self.inner.tail(space_id, window_size).await
         }
-    }
 
-    impl WriteOnceSpace for CountingSpace {
         async fn write(
             &mut self,
             space_id: &str,
@@ -414,7 +407,7 @@ mod tests {
             assert_eq!(space.tail("a", 8).await.unwrap(), 0);
             assert!(matches!(
                 space.tail("a", 0).await,
-                Err(TailError::ZeroWindowSize)
+                Err(WriteOnceError::ZeroWindowSize)
             ));
             assert_eq!(
                 backing.tails.get(),

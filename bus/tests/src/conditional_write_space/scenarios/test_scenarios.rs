@@ -11,10 +11,10 @@ mod defs {
 
     use std::time::Duration;
 
+    use agentbus_api::ConditionalWriteError;
     use agentbus_api::ConditionalWriteSpace;
     use agentbus_api::FencedConditionalWriteSpace;
     use agentbus_api::FencedWriteOutcome;
-    use agentbus_api::TailableSpace;
     use agentbus_api::Version;
     use agentbus_api::VersionedValue;
     use agentbus_api::WriteFence;
@@ -512,15 +512,17 @@ mod defs {
         Ok(())
     }
 
+    #[scenario]
     pub async fn run_test_tail<F: ConditionalWriteSpaceTestFixture>(fixture: &F) -> Result<()> {
         let mut client = fixture.create_impl();
 
         let tail = client.tail(DEFAULT_SPACE, 10).await?;
         assert_eq!(tail, 0, "empty space should have tail 0");
 
-        client
+        let version = client
             .write(DEFAULT_SPACE, 0, None, Bytes::from("a"))
-            .await?;
+            .await?
+            .expect("first write should succeed");
         let tail = client.tail(DEFAULT_SPACE, 10).await?;
         assert_eq!(tail, 1, "after writing addr 0, tail should be 1");
 
@@ -530,11 +532,10 @@ mod defs {
         let tail = client.tail(DEFAULT_SPACE, 10).await?;
         assert_eq!(tail, 2, "after writing addrs 0 and 1, tail should be 2");
 
-        // Overwriting addr 0 should not change the tail (addr 0 still present)
-        let v = client.read(DEFAULT_SPACE, 0).await?.unwrap().version;
         client
-            .write(DEFAULT_SPACE, 0, Some(v), Bytes::from("a2"))
-            .await?;
+            .write(DEFAULT_SPACE, 0, Some(version), Bytes::from("a2"))
+            .await?
+            .expect("overwrite should succeed");
         let tail = client.tail(DEFAULT_SPACE, 10).await?;
         assert_eq!(tail, 2, "overwriting existing addr should not change tail");
 
@@ -553,6 +554,7 @@ mod defs {
     /// Writes to a random subset of addresses, then computes the correct
     /// window_size from the resulting pattern and verifies tail() returns
     /// the expected contiguous tail.
+    #[scenario]
     pub async fn run_test_tail_with_holes<F: ConditionalWriteSpaceTestFixture>(
         fixture: &F,
     ) -> Result<()> {
@@ -577,10 +579,34 @@ mod defs {
             .rposition(|&w| w)
             .map(|i| i as u64 + 1)
             .unwrap_or(0);
-        let window_size = non_contiguous_tail.saturating_sub(contiguous_tail);
+        let window_size = non_contiguous_tail.saturating_sub(contiguous_tail).max(1);
 
         let tail = client.tail(DEFAULT_SPACE, window_size).await?;
         assert_eq!(tail, contiguous_tail);
+
+        Ok(())
+    }
+
+    /// Check that a zero window is rejected on empty and populated spaces.
+    #[scenario]
+    pub async fn run_test_tail_rejects_zero_window<F: ConditionalWriteSpaceTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
+        let mut client = fixture.create_impl();
+
+        assert!(matches!(
+            client.tail(DEFAULT_SPACE, 0).await,
+            Err(ConditionalWriteError::ZeroWindowSize)
+        ));
+
+        client
+            .write(DEFAULT_SPACE, 0, None, Bytes::from("a"))
+            .await?
+            .expect("first write should succeed");
+        assert!(matches!(
+            client.tail(DEFAULT_SPACE, 0).await,
+            Err(ConditionalWriteError::ZeroWindowSize)
+        ));
 
         Ok(())
     }

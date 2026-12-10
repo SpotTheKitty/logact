@@ -13,8 +13,6 @@
 use bytes::Bytes;
 use thiserror::Error;
 
-use crate::tailable_space::TailableSpace;
-
 /// Error type for write-once address space operations
 #[derive(Error, Debug)]
 pub enum WriteOnceError {
@@ -31,6 +29,8 @@ pub enum WriteOnceError {
     BackendUnavailable(#[source] anyhow::Error),
     #[error("internal error")]
     InternalError(#[source] anyhow::Error),
+    #[error("window_size must be at least 1")]
+    ZeroWindowSize,
 }
 
 /// Result type alias for write-once operations
@@ -45,7 +45,7 @@ pub type WriteOnceResult<T> = std::result::Result<T, WriteOnceError>;
 ///
 /// The `space_id` parameter allows a single implementation to handle multiple
 /// logical spaces. Implementations route operations based on space_id.
-pub trait WriteOnceSpace: TailableSpace {
+pub trait WriteOnceSpace {
     /// Write a value to the given address within a space.
     ///
     /// Returns `Ok(())` if the write succeeds (address was empty).
@@ -67,4 +67,26 @@ pub trait WriteOnceSpace: TailableSpace {
         space_id: &str,
         address: u64,
     ) -> impl std::future::Future<Output = WriteOnceResult<Option<Bytes>>>;
+
+    /// Returns the contiguous tail: the first unwritten address before which all
+    /// addresses are written. The `window_size` parameter bounds the maximum
+    /// distance between the contiguous tail and the non-contiguous tail (the first
+    /// unwritten address after which all addresses are unwritten). This gives the
+    /// implementation license to only scan the last `window_size` addresses rather
+    /// than the entire address space. `window_size` must be at least 1;
+    /// implementations return [`WriteOnceError::ZeroWindowSize`] otherwise.
+    ///
+    /// Expired entries count as unwritten. A window of 1 returns the highest
+    /// surviving address plus one, or 0 if none survive; it does not recover an
+    /// expired history's high-water mark. Larger windows can return a hole within
+    /// the window, including one left by TTL expiry.
+    ///
+    /// This is not strongly consistent / linearizable; it only has to correspond
+    /// to an unordered, non-atomic scan of the space that occurs within the
+    /// linearization span.
+    fn tail(
+        &self,
+        space_id: &str,
+        window_size: u64,
+    ) -> impl std::future::Future<Output = WriteOnceResult<u64>>;
 }

@@ -10,9 +10,6 @@ use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
-use agentbus_api::TailError;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
 use agentbus_api::WriteFence;
@@ -105,10 +102,10 @@ fn write_error(error: AnyhowError) -> ConditionalWriteError {
     }
 }
 
-impl TailableSpace for SqliteConditionalWriteSpace {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl ConditionalWriteSpace for SqliteConditionalWriteSpace {
+    async fn tail(&self, space_id: &str, window_size: u64) -> ConditionalWriteResult<u64> {
         if window_size == 0 {
-            return Err(TailError::ZeroWindowSize);
+            return Err(ConditionalWriteError::ZeroWindowSize);
         }
 
         let addrs: Vec<u64> = self
@@ -120,7 +117,7 @@ impl TailableSpace for SqliteConditionalWriteSpace {
                 |row| row.get::<_, i64>(0).map(|address| address as u64),
             )
             .await
-            .map_err(|e| TailError::BackendUnavailable(e.to_string()))?;
+            .map_err(ConditionalWriteError::BackendUnavailable)?;
 
         let Some(&max_addr) = addrs.first() else {
             return Ok(0);
@@ -133,9 +130,7 @@ impl TailableSpace for SqliteConditionalWriteSpace {
             .find(|addr| !written.contains(addr))
             .unwrap_or(end))
     }
-}
 
-impl ConditionalWriteSpace for SqliteConditionalWriteSpace {
     async fn write(
         &mut self,
         space_id: &str,

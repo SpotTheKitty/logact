@@ -52,7 +52,6 @@ pub use fixtures::simtest::SpaceInMemoryV2Windowed;
 pub mod impls;
 pub mod variants;
 pub use agentbus_simulator as simulator;
-pub mod tailable_space;
 pub mod write_cache;
 pub mod write_once_space;
 

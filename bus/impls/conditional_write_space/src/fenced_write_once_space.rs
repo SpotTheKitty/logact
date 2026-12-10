@@ -12,8 +12,6 @@ use std::rc::Rc;
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::WriteFence;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
@@ -94,6 +92,7 @@ impl<C> FencedWriteOnceSpace<C> {
 /// and repeating a takeover is harmless.
 fn map_error(error: ConditionalWriteError) -> WriteOnceError {
     match error {
+        ConditionalWriteError::ZeroWindowSize => WriteOnceError::ZeroWindowSize,
         ConditionalWriteError::Timeout(error) => WriteOnceError::Timeout(error),
         ConditionalWriteError::TransactionConflict(error)
         | ConditionalWriteError::BackendUnavailable(error) => {
@@ -176,10 +175,11 @@ impl<C: FencedConditionalWriteSpace + Clone + 'static> WriteOnceSpace for Fenced
             .map_err(map_error)?
             .map(|stored| stored.value))
     }
-}
 
-impl<C: FencedConditionalWriteSpace + Clone + 'static> TailableSpace for FencedWriteOnceSpace<C> {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
-        self.inner.tail(space_id, window_size).await
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
+        self.inner
+            .tail(space_id, window_size)
+            .await
+            .map_err(map_error)
     }
 }

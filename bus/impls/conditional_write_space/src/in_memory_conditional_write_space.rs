@@ -10,14 +10,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::Environment;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
-use agentbus_api::TailError;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::TtlCheck;
 use agentbus_api::UnsafeWallTime;
 use agentbus_api::Version;
@@ -111,10 +109,10 @@ impl InMemoryConditionalWriteSpace {
     }
 }
 
-impl TailableSpace for InMemoryConditionalWriteSpace {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl ConditionalWriteSpace for InMemoryConditionalWriteSpace {
+    async fn tail(&self, space_id: &str, window_size: u64) -> ConditionalWriteResult<u64> {
         if window_size == 0 {
-            return Err(TailError::ZeroWindowSize);
+            return Err(ConditionalWriteError::ZeroWindowSize);
         }
 
         let check = self.check();
@@ -137,9 +135,7 @@ impl TailableSpace for InMemoryConditionalWriteSpace {
         }
         Ok(end)
     }
-}
 
-impl ConditionalWriteSpace for InMemoryConditionalWriteSpace {
     async fn write(
         &mut self,
         space_id: &str,

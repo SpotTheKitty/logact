@@ -14,9 +14,6 @@ use agentbus_api::Environment;
 use agentbus_api::RetryConfig;
 use agentbus_api::RetryDecision;
 use agentbus_api::RetryFailure;
-use agentbus_api::TailError;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -58,7 +55,8 @@ fn is_transient(error: &WriteOnceError) -> bool {
         WriteOnceError::Timeout(_) | WriteOnceError::BackendUnavailable(_) => true,
         WriteOnceError::AddressAlreadyExists(_)
         | WriteOnceError::AmbiguousWrite(_)
-        | WriteOnceError::InternalError(_) => false,
+        | WriteOnceError::InternalError(_)
+        | WriteOnceError::ZeroWindowSize => false,
     }
 }
 
@@ -70,23 +68,18 @@ fn decide(error: &WriteOnceError) -> RetryDecision {
     }
 }
 
-impl<W: TailableSpace, E: Environment> TailableSpace for RetryingWriteOnceSpace<W, E> {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl<W: WriteOnceSpace + Clone, E: Environment> WriteOnceSpace for RetryingWriteOnceSpace<W, E> {
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
         retry(
             &*self.environment,
             self.config,
             || self.inner.tail(space_id, window_size),
-            |error| match error {
-                TailError::BackendUnavailable(_) => RetryDecision::RetryWithBackoff,
-                TailError::ZeroWindowSize => RetryDecision::Stop,
-            },
+            decide,
         )
         .await
         .map_err(RetryFailure::into_last_error)
     }
-}
 
-impl<W: WriteOnceSpace + Clone, E: Environment> WriteOnceSpace for RetryingWriteOnceSpace<W, E> {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         let may_have_landed = Cell::new(false);
         retry(

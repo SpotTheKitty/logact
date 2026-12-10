@@ -17,7 +17,6 @@ use std::rc::Rc;
 use agent_bus_proto_rust::agent_bus::*;
 use agentbus_api::AgentBusError;
 use agentbus_api::BusResult;
-use agentbus_api::TailError;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -47,7 +46,7 @@ fn prefixed_space_id(bus_id: &str) -> String {
     format!("{}{}", SPACE_PREFIX, bus_id)
 }
 
-fn tail_error_to_bus(error: TailError) -> AgentBusError {
+fn tail_error_to_bus(error: WriteOnceError) -> AgentBusError {
     AgentBusError::Unavailable(anyhow::Error::new(error).context("Failed to find tail"))
 }
 
@@ -61,7 +60,8 @@ fn read_error_to_bus(error: WriteOnceError) -> AgentBusError {
         ),
         error @ (WriteOnceError::InternalError(_)
         | WriteOnceError::AddressAlreadyExists(_)
-        | WriteOnceError::AmbiguousWrite(_)) => {
+        | WriteOnceError::AmbiguousWrite(_)
+        | WriteOnceError::ZeroWindowSize) => {
             AgentBusError::Internal(anyhow::Error::new(error).context("WriteOnceSpace read failed"))
         }
     }
@@ -256,7 +256,12 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
                         anyhow::Error::new(error).context("WriteOnceSpace write failed"),
                     )
                 }
-                (Err(error @ WriteOnceError::InternalError(_)), _) => AgentBusError::Internal(
+                (
+                    Err(
+                        error @ (WriteOnceError::InternalError(_) | WriteOnceError::ZeroWindowSize),
+                    ),
+                    _,
+                ) => AgentBusError::Internal(
                     anyhow::Error::new(error).context("WriteOnceSpace write failed"),
                 ),
             };
@@ -576,7 +581,8 @@ fn written(result: &WriteOnceResult<()>) -> bool {
             WriteOnceError::AmbiguousWrite(_)
             | WriteOnceError::Timeout(_)
             | WriteOnceError::BackendUnavailable(_)
-            | WriteOnceError::InternalError(_),
+            | WriteOnceError::InternalError(_)
+            | WriteOnceError::ZeroWindowSize,
         ) => false,
     }
 }
@@ -622,8 +628,6 @@ mod tests {
 
     use agentbus_api::AgentBus;
     use agentbus_api::RealEnvironment;
-    use agentbus_api::TailResult;
-    use agentbus_api::TailableSpace;
     use agentbus_api::WriteOnceResult;
 
     use super::*;
@@ -653,13 +657,11 @@ mod tests {
         }
     }
 
-    impl TailableSpace for OverlapConflictSpace {
-        async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+    impl WriteOnceSpace for OverlapConflictSpace {
+        async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
             self.inner.tail(space_id, window_size).await
         }
-    }
 
-    impl WriteOnceSpace for OverlapConflictSpace {
         async fn write(
             &mut self,
             space_id: &str,
@@ -716,13 +718,11 @@ mod tests {
         failures: Rc<Cell<usize>>,
     }
 
-    impl TailableSpace for UnavailableAtZeroSpace {
-        async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+    impl WriteOnceSpace for UnavailableAtZeroSpace {
+        async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
             self.inner.tail(space_id, window_size).await
         }
-    }
 
-    impl WriteOnceSpace for UnavailableAtZeroSpace {
         async fn write(
             &mut self,
             space_id: &str,

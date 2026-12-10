@@ -16,9 +16,6 @@ use agentbus_api::Clock;
 use agentbus_api::Environment;
 use agentbus_api::LogRow;
 use agentbus_api::MonotonicInstant;
-use agentbus_api::TailError;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -96,13 +93,6 @@ fn record_latency(metrics: &dyn AgentBusMetrics, key: &str, elapsed: Duration) {
     metrics.record_histogram(key, elapsed.as_micros() as i64, NO_TAGS);
 }
 
-fn tail_error_code(err: &TailError) -> &'static str {
-    match err {
-        TailError::BackendUnavailable(_) => "BackendUnavailable",
-        TailError::ZeroWindowSize => "ZeroWindowSize",
-    }
-}
-
 fn write_once_error_code(err: &WriteOnceError) -> &'static str {
     match err {
         WriteOnceError::AddressAlreadyExists(_) => "AddressAlreadyExists",
@@ -110,18 +100,19 @@ fn write_once_error_code(err: &WriteOnceError) -> &'static str {
         WriteOnceError::Timeout(_) => "Timeout",
         WriteOnceError::BackendUnavailable(_) => "BackendUnavailable",
         WriteOnceError::InternalError(_) => "InternalError",
+        WriteOnceError::ZeroWindowSize => "ZeroWindowSize",
     }
 }
 
-fn add_tail_result(row: LogRow, result: &TailResult<u64>) -> LogRow {
+fn add_tail_result(row: LogRow, result: &WriteOnceResult<u64>) -> LogRow {
     match result {
         Ok(tail_position) => row
             .add_i64_field("success", 1)
             .add_i64_field("tail_position", *tail_position as i64),
         Err(err) => row
             .add_i64_field("success", 0)
-            .error_code(tail_error_code(err))
-            .error_message(err.to_string()),
+            .error_code(write_once_error_code(err))
+            .error_message(write_once_error_message(err)),
     }
 }
 
@@ -135,8 +126,8 @@ fn add_write_result(row: LogRow, result: &WriteOnceResult<()>) -> LogRow {
     }
 }
 
-impl<W: TailableSpace, E: Environment> TailableSpace for ObservableWriteOnceSpace<W, E> {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+impl<W: WriteOnceSpace, E: Environment> WriteOnceSpace for ObservableWriteOnceSpace<W, E> {
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
         let logger = self.logger.clone();
         self.metrics
             .record_counter(&self.metric_key("tail", "num_calls"), 1, NO_TAGS);
@@ -161,9 +152,7 @@ impl<W: TailableSpace, E: Environment> TailableSpace for ObservableWriteOnceSpac
 
         result
     }
-}
 
-impl<W: WriteOnceSpace, E: Environment> WriteOnceSpace for ObservableWriteOnceSpace<W, E> {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         let logger = self.logger.clone();
         let value_bytes = value.len();
@@ -194,7 +183,8 @@ impl<W: WriteOnceSpace, E: Environment> WriteOnceSpace for ObservableWriteOnceSp
                 WriteOnceError::AmbiguousWrite(_)
                 | WriteOnceError::Timeout(_)
                 | WriteOnceError::BackendUnavailable(_)
-                | WriteOnceError::InternalError(_),
+                | WriteOnceError::InternalError(_)
+                | WriteOnceError::ZeroWindowSize,
             ) => {
                 self.metrics
                     .record_counter(&self.metric_key("write", "num_errors"), 1, NO_TAGS);

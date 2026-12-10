@@ -7,8 +7,6 @@
 
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteSpace;
-use agentbus_api::TailResult;
-use agentbus_api::TailableSpace;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -30,14 +28,9 @@ impl<C> WriteOnceSpaceAdapter<C> {
     }
 }
 
-impl<C: ConditionalWriteSpace> TailableSpace for WriteOnceSpaceAdapter<C> {
-    async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
-        self.inner.tail(space_id, window_size).await
-    }
-}
-
 fn map_conditional_read_error(error: ConditionalWriteError) -> WriteOnceError {
     match error {
+        ConditionalWriteError::ZeroWindowSize => WriteOnceError::ZeroWindowSize,
         ConditionalWriteError::TransactionConflict(source) => {
             WriteOnceError::BackendUnavailable(source)
         }
@@ -54,15 +47,18 @@ fn map_conditional_write_error(error: ConditionalWriteError, address: u64) -> Wr
         // Transaction conflicts do not necessarily mean the write failed:
         // an earlier attempt retried by the backend client may have committed.
         ConditionalWriteError::TransactionConflict(_) => WriteOnceError::AmbiguousWrite(address),
-        ConditionalWriteError::Timeout(source) => WriteOnceError::Timeout(source),
-        ConditionalWriteError::BackendUnavailable(source) => {
-            WriteOnceError::BackendUnavailable(source)
-        }
-        ConditionalWriteError::InternalError(source) => WriteOnceError::InternalError(source),
+        error => map_conditional_read_error(error),
     }
 }
 
 impl<C: ConditionalWriteSpace> WriteOnceSpace for WriteOnceSpaceAdapter<C> {
+    async fn tail(&self, space_id: &str, window_size: u64) -> WriteOnceResult<u64> {
+        self.inner
+            .tail(space_id, window_size)
+            .await
+            .map_err(map_conditional_read_error)
+    }
+
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         let wrote = self
             .inner
@@ -104,13 +100,11 @@ mod tests {
         fail_reads: bool,
     }
 
-    impl TailableSpace for ConflictingSpace {
-        async fn tail(&self, space_id: &str, window_size: u64) -> TailResult<u64> {
+    impl ConditionalWriteSpace for ConflictingSpace {
+        async fn tail(&self, space_id: &str, window_size: u64) -> ConditionalWriteResult<u64> {
             self.inner.tail(space_id, window_size).await
         }
-    }
 
-    impl ConditionalWriteSpace for ConflictingSpace {
         async fn write(
             &mut self,
             space_id: &str,
