@@ -17,7 +17,7 @@ futures = { version = "0.3.34", features = ["async-await", "compat"] }
 futures-intrusive = "0.5.0"
 lru = { version = "0.19.0", default-features = false }
 prost = { version = "0.14.6", default-features = false }
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }

@@ -13,10 +13,10 @@ agentbus_api = { version = "0.1.0", path = "../../api" }
 anyhow = "1.0.105"
 async-trait = "0.1.92"
 prost-types = { version = "0.14.4", features = ["std"], default-features = false }
-regex = "1.13.1"
+regex = "1.13.2"
 rule-based-voter-proto-rust = { path = "proto" }
 thiserror = "2.0.21"
-tracing = { version = "0.1.41", features = ["attributes", "valuable"] }
+tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
