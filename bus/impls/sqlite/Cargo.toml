@@ -10,8 +10,8 @@ license = "MIT"
 
 [dependencies]
 agentbus_api = { version = "0.1.0", path = "../../api" }
-anyhow = "1.0.104"
-bytes = { version = "1.12.1", features = ["serde"] }
+anyhow = "1.0.105"
+bytes = { version = "1.12.2", features = ["serde"] }
 rusqlite = { version = "0.40.0", features = ["backup", "blob", "bundled", "column_decltype", "fallible_uint", "functions", "limits", "modern_sqlite", "serde_json", "session", "vtab"] }
 tokio = { version = "1.54.1", features = ["full", "test-util", "tracing"] }
 

@@ -11,7 +11,7 @@ license = "MIT"
 [dependencies]
 agentbus_api = { version = "0.1.0", path = "../../api" }
 agentbus_simulator = { version = "0.1.0", path = "../../simulator" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 rand = "0.10.3"
 
 [dev-dependencies]

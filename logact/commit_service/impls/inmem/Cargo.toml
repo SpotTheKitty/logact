@@ -12,7 +12,7 @@ license = "MIT"
 agent_bus_proto-rust = { path = "../../../../bus/proto" }
 agentbus_api = { version = "0.1.0", path = "../../../../bus/api" }
 agentbus_simple = { version = "0.1.0", path = "../../../../bus/impls/simple" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 logact_commit_service_api = { version = "0.1.0", path = "../../api" }
 logact_commit_service_static_config = { version = "0.1.0", path = "../static_config" }
 

@@ -10,7 +10,7 @@ license = "MIT"
 
 [dependencies]
 agent_bus_proto-rust = { path = "../../../../bus/proto" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 logact_commit_service_api = { version = "0.1.0", path = "../../api" }
 
 [dev-dependencies]

@@ -13,10 +13,10 @@ autobins = false
 agent_bus_proto-rust = { path = "../proto" }
 agentbus_api = { version = "0.1.0", path = "../api" }
 agentbus_observable = { version = "0.1.0", path = "../impls/observable" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 async-trait = "0.1.92"
 channeled_svc_agentbus = { version = "0.1.0", path = "../channeled/agentbus" }
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 llm-voter-proto-rust = { path = "../voters/llm/proto" }
 rule-based-voter-proto-rust = { path = "../voters/rule-based/proto" }

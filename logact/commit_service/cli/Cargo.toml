@@ -15,8 +15,8 @@ path = "src/main.rs"
 [dependencies]
 agent_bus_proto-rust = { path = "../../../bus/proto" }
 agentbus_api = { version = "0.1.0", path = "../../../bus/api" }
-anyhow = "1.0.104"
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 logact_commit_service_api = { version = "0.1.0", path = "../api" }
 logact_commit_service_grpc = { version = "0.1.0", path = "../grpc" }
 serde = { version = "1.0.229", features = ["derive", "rc"] }

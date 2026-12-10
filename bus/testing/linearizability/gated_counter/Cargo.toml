@@ -18,7 +18,7 @@ agentbus_api = { version = "0.1.0", path = "../../../api" }
 agentbus_core = { version = "0.1.0", path = "../../../core" }
 agentbus_simulator = { version = "0.1.0", path = "../../../simulator" }
 agentbus_tests = { version = "0.1.0", path = "../../../tests" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 conformance = { version = "0.1.0", path = "../../conformance" }
 conformance_macros = { version = "0.1.0", path = "../../conformance_macros" }
 counter_suite = { version = "0.1.0", path = "../counter" }

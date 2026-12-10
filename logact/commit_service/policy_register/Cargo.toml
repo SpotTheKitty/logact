@@ -20,12 +20,12 @@ path = "tests/src/sim_tests.rs"
 agent_bus_proto-rust = { path = "../../../bus/proto" }
 agentbus_api = { version = "0.1.0", path = "../../../bus/api" }
 agentbus_lease = { version = "0.1.0", path = "../../../bus/lease" }
-anyhow = "1.0.104"
-bytes = { version = "1.12.1", features = ["serde"] }
+anyhow = "1.0.105"
+bytes = { version = "1.12.2", features = ["serde"] }
 logact_commit_service_api = { version = "0.1.0", path = "../api" }
 logact_commit_service_common_engine = { version = "0.1.0", path = "../common_engine" }
 logact_commit_service_policy_proto-rust = { path = "../proto" }
-prost = { version = "0.14.4", default-features = false }
+prost = { version = "0.14.6", default-features = false }
 thiserror = "2.0.21"
 
 [dev-dependencies]

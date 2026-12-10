@@ -10,9 +10,9 @@ license = "MIT"
 
 [dependencies]
 agentbus_api = { version = "0.1.0", path = "../../api" }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 aws-sdk-dynamodb = "1.137.0"
-bytes = { version = "1.12.1", features = ["serde"] }
+bytes = { version = "1.12.2", features = ["serde"] }
 
 [dev-dependencies]
 aws-smithy-mocks = "0.3.0"
