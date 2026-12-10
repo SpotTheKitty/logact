@@ -61,7 +61,7 @@ mod defs {
             .map(|stored| stored.value))
     }
 
-    #[scenario_for(agentbus_tests::write_cache::fixtures::MemoryCacheFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wc_memory_injection_loss, sim_only, latency_ms = 1, loss = 1.0)]
+    #[scenario(sim_only, latency_ms = 1, loss = 1.0)]
     pub async fn run_flush_retains_entries_after_request_loss<F>(fixture: &F) -> Result<()>
     where
         F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
@@ -93,7 +93,7 @@ mod defs {
         Ok(())
     }
 
-    #[scenario_for(agentbus_tests::write_cache::fixtures::MemoryCacheFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wc_memory_injection_cancel, sim_only, latency_ms = 1, loss = 1.0)]
+    #[scenario(sim_only, latency_ms = 1, loss = 1.0)]
     pub async fn run_flush_retains_entries_after_cancellation<F>(fixture: &F) -> Result<()>
     where
         F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
@@ -128,7 +128,7 @@ mod defs {
         Ok(())
     }
 
-    #[scenario_for(agentbus_tests::write_cache::fixtures::MemoryCacheFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wc_memory_injection_rewrite, sim_only, latency_ms = 1000, zipf = 1.2)]
+    #[scenario(sim_only, latency_ms = 1000, zipf = 1.2)]
     pub async fn run_flush_retains_entry_rewritten_during_latency<F>(fixture: &F) -> Result<()>
     where
         F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
@@ -166,7 +166,7 @@ mod defs {
         Ok(())
     }
 
-    #[scenario_for(agentbus_tests::write_cache::fixtures::MemoryCacheFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wc_memory_injection_reclaim, sim_only, latency_ms = 1, loss = 1.0)]
+    #[scenario(sim_only, latency_ms = 1, loss = 1.0)]
     pub async fn run_flush_reclaims_new_and_duplicate_entries<F>(fixture: &F) -> Result<()>
     where
         F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
@@ -203,7 +203,7 @@ mod defs {
         Ok(())
     }
 
-    #[scenario_for(agentbus_tests::write_cache::fixtures::MemoryCacheFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wc_memory_injection_partial, sim_only, latency_ms = 1, loss = 1.0)]
+    #[scenario(sim_only, latency_ms = 1, loss = 1.0)]
     pub async fn run_flush_keeps_conflicts_without_blocking_or_retrying_successes<F>(
         fixture: &F,
     ) -> Result<()>

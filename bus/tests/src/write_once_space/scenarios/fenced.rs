@@ -33,7 +33,7 @@ mod defs {
 
     /// Writers take a space's fence from each other at once instead of waiting
     /// for the previous writer.
-    #[scenario_for(agentbus_tests::write_once_space::fixtures::FencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wos_fenced_takeover, sim_only)]
+    #[scenario(sim_only)]
     pub async fn run_writers_take_over_without_waiting<F>(fixture: &F) -> Result<()>
     where
         F: WriteOnceSpaceTestFixture<Env = Simulator>,
@@ -130,6 +130,26 @@ mod defs {
             backing.read_fence("bus").await? == taken,
             "the writer should write under its sibling's fence, not take it over again"
         );
+        Ok(())
+    }
+
+    /// A handle and its clone write a space alternately with another handle,
+    /// and every write lands.
+    #[scenario]
+    pub async fn run_clones_and_other_writers_interleave<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteOnceSpaceTestFixture<Impl: Clone>,
+    {
+        let mut writer = fixture.create_impl();
+        let mut sibling = writer.clone();
+        let mut other = fixture.create_impl();
+        writer.write("bus", 0, Bytes::from("a")).await?;
+        other.write("bus", 1, Bytes::from("x")).await?;
+        sibling.write("bus", 2, Bytes::from("b")).await?;
+        writer.write("bus", 3, Bytes::from("c")).await?;
+        for (address, value) in [(0, "a"), (1, "x"), (2, "b"), (3, "c")] {
+            ensure!(other.read("bus", address).await? == Some(Bytes::from(value)));
+        }
         Ok(())
     }
 
@@ -233,7 +253,7 @@ mod defs {
     /// Two writers write alternate addresses of one space at the same time, so
     /// each keeps taking the fence from the other. Both finish, and the only
     /// error either sees is the retryable one from giving up.
-    #[scenario_for(agentbus_tests::write_once_space::fixtures::FencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wos_fenced_contention, sim_only, latency_ms = 20)]
+    #[scenario(sim_only, latency_ms = 20)]
     pub async fn run_contending_writers_both_finish<F>(fixture: &F) -> Result<()>
     where
         F: WriteOnceSpaceTestFixture<Env = Simulator>,
@@ -267,7 +287,7 @@ mod defs {
     /// With a fence TTL shorter than the network latency, every fence expires
     /// before its write lands. The write must still give up quickly, with a
     /// retryable error.
-    #[scenario_for(agentbus_tests::write_once_space::fixtures::FencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wos_fenced_expiring, sim_only, ttl_ms = 1, latency_ms = 100)]
+    #[scenario(sim_only, ttl_ms = 1, latency_ms = 100)]
     pub async fn run_a_write_whose_fence_keeps_expiring_gives_up<F>(fixture: &F) -> Result<()>
     where
         F: WriteOnceSpaceTestFixture<Env = Simulator>,
