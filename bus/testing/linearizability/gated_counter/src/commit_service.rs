@@ -29,7 +29,7 @@ use agentbus_tests::decisions::first_decisions;
 use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::bail;
-use counter_suite::commit_service::commit_outcome_unknown;
+use counter_suite::commit_service::commit_response;
 use counter_suite::counter::CounterCommand;
 use counter_suite::counter::CounterCommandExt as _;
 use counter_suite::counter::CounterError;
@@ -196,12 +196,12 @@ where
     async fn execute_counter(
         &self,
         command: GatedCounterCommand,
-    ) -> Result<OperationResult<GatedCounterOutput, PolicyTag>> {
+    ) -> Result<Option<OperationResult<GatedCounterOutput, PolicyTag>>> {
         let counter_command = command
             .counter_command()
             .context("counter operation should produce a counter command")?;
         let (response, outcome) = loop {
-            let response = self
+            let result = self
                 .service
                 .commit_intention(CommitIntentionCommand {
                     bus_id: BusId {
@@ -209,7 +209,10 @@ where
                     },
                     intention: intention::Intention::StringIntention(counter_command.encode()),
                 })
-                .await?;
+                .await;
+            let Some(response) = commit_response(result)? else {
+                return Ok(None);
+            };
             let outcome = if response.approved {
                 CounterOutcome::Applied
             } else if skipped_for_policy_version(&response.reason) {
@@ -228,11 +231,11 @@ where
         let completed_at = self.environment.with_clock(|clock| clock.monotonic_time());
 
         let value = self.replay_through(response.log_position).await?;
-        Ok(OperationResult {
+        Ok(Some(OperationResult {
             output: counter_output(outcome, value)?,
             tag: PolicyTag::AgentBusPosition(response.log_position),
             completed_at: Some(completed_at),
-        })
+        }))
     }
 
     async fn replay_through(&self, through_position: i64) -> Result<i64> {
@@ -259,7 +262,7 @@ where
     async fn execute_gated(
         &self,
         command: GatedCounterCommand,
-    ) -> Result<OperationResult<GatedCounterOutput, PolicyTag>> {
+    ) -> Result<Option<OperationResult<GatedCounterOutput, PolicyTag>>> {
         match command.operation {
             GatedCounterOperation::Counter(_) => self.execute_counter(command).await,
             GatedCounterOperation::SetGate(open) => {
@@ -269,19 +272,19 @@ where
                     DeciderPolicy::OffByDefault
                 };
                 let version = self.policy.set_decider_policy(policy).await?;
-                Ok(OperationResult {
+                Ok(Some(OperationResult {
                     output: GatedCounterOutput::Gate(open),
                     tag: PolicyTag::RegisterVersion(version),
                     completed_at: None,
-                })
+                }))
             }
             GatedCounterOperation::ReadGate => {
                 let (policy, _) = self.policy.read_decider_policy().await?;
-                Ok(OperationResult {
+                Ok(Some(OperationResult {
                     output: GatedCounterOutput::Gate(policy == DeciderPolicy::OnByDefault),
                     tag: PolicyTag::Unanchored,
                     completed_at: None,
-                })
+                }))
             }
         }
     }
@@ -300,14 +303,11 @@ where
         id: OperationId,
         operation: GatedCounterOperation,
     ) -> Option<OperationResult<GatedCounterOutput, Self::Tag>> {
-        match self
-            .execute_gated(GatedCounterCommand::new(id, operation))
+        self.execute_gated(GatedCounterCommand::new(id, operation))
             .await
-        {
-            Ok(result) => Some(result),
-            Err(error) if commit_outcome_unknown(&error) => None,
-            Err(error) => panic!("CommitService gated-counter adapter should execute: {error:#}"),
-        }
+            .unwrap_or_else(|error| {
+                panic!("CommitService gated-counter adapter should execute: {error:#}")
+            })
     }
 }
 
@@ -399,9 +399,7 @@ fn policy_batch(entry: &BusEntry) -> Option<&PolicyBatch> {
         return None;
     };
     let control::Control::BaseEngineControl(base) = control.control.as_ref()?;
-    let base_engine_control::Control::PolicyBatch(batch) = base.control.as_ref()? else {
-        return None;
-    };
+    let base_engine_control::Control::PolicyBatch(batch) = base.control.as_ref()?;
     Some(batch)
 }
 

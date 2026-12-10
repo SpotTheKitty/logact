@@ -13,12 +13,15 @@ use std::ops::Bound;
 use std::rc::Rc;
 
 use agent_bus_proto_rust::agent_bus::BlockingPollRequest;
+use agent_bus_proto_rust::agent_bus::BlockingPollResponse;
 use agent_bus_proto_rust::agent_bus::BusEntry;
 use agent_bus_proto_rust::agent_bus::BusId;
 use agent_bus_proto_rust::agent_bus::CheckTailRequest;
 use agent_bus_proto_rust::agent_bus::DeciderPolicy;
 use agent_bus_proto_rust::agent_bus::intention;
 use agentbus_api::AgentBus;
+use agentbus_api::AgentBusError;
+use agentbus_api::BusResult;
 use agentbus_api::Environment;
 use agentbus_simulator::Simulator;
 use agentbus_tests::decisions::DecisionReader;
@@ -36,6 +39,8 @@ use linearizability::object::candidate_from_ordered_tags;
 use linearizability::object::run_linearizability_test;
 use logact_commit_service_api::CommitError;
 use logact_commit_service_api::CommitIntentionCommand;
+use logact_commit_service_api::CommitIntentionOutcome;
+use logact_commit_service_api::CommitResult;
 use logact_commit_service_api::CommitSvc;
 use logact_commit_service_tests::fixtures::CommitServiceTestFixture;
 use logact_commit_service_tests::fixtures::DeciderPolicyFixture;
@@ -43,7 +48,6 @@ use logact_commit_service_tests::fixtures::SettableDeciderPolicy as _;
 use logact_commit_service_tests::fixtures::denying_voter;
 use rand::RngExt as _;
 
-use crate::agentbus::outcome_unknown;
 use crate::counter::CounterCommand;
 use crate::counter::CounterCommandExt as _;
 use crate::counter::CounterError;
@@ -155,22 +159,18 @@ impl<S: CommitSvc> LinearizableObject for CommitServiceCounter<S> {
         id: OperationId,
         operation: CounterOperation,
     ) -> Option<OperationResult<CounterOutput, Self::Tag>> {
-        match self
-            .execute_counter(CounterCommand::new(id, operation))
+        self.execute_counter(CounterCommand::new(id, operation))
             .await
-        {
-            Ok(result) => Some(result),
-            Err(error) if commit_outcome_unknown(&error) => None,
-            Err(error) => panic!("CommitService counter adapter should execute: {error:#}"),
-        }
+            .unwrap_or_else(|error| {
+                panic!("CommitService counter adapter should execute: {error:#}")
+            })
     }
 }
 
 impl<S: CommitSvc> CommitServiceCounter<S> {
-    async fn poll_and_process(&self) -> Result<()> {
+    async fn poll(&self) -> BusResult<BlockingPollResponse> {
         let cursor = self.replay.borrow().next_log_position;
-        let response = self
-            .service
+        self.service
             .agent_bus()
             .blocking_poll(BlockingPollRequest {
                 bus_id: Some(BusId {
@@ -182,13 +182,16 @@ impl<S: CommitSvc> CommitServiceCounter<S> {
                 timeout_ms: 1000,
             })
             .await
-            .context("counter blocking_poll failed")?;
+    }
+
+    fn process_poll(&self, response: BlockingPollResponse) -> Result<()> {
+        let mut replay = self.replay.borrow_mut();
+        let cursor = replay.next_log_position;
         anyhow::ensure!(
             response.next_start_position >= cursor
                 && (response.entries.is_empty() || response.next_start_position > cursor),
             "counter poll made no progress from log position {cursor}"
         );
-        let mut replay = self.replay.borrow_mut();
         for entry in response.entries {
             replay.process_entry(&entry)?;
         }
@@ -199,8 +202,8 @@ impl<S: CommitSvc> CommitServiceCounter<S> {
     pub(crate) async fn execute_counter(
         &self,
         command: CounterCommand,
-    ) -> Result<OperationResult<CounterOutput, i64>> {
-        let response = self
+    ) -> Result<Option<OperationResult<CounterOutput, i64>>> {
+        let result = self
             .service
             .commit_intention(CommitIntentionCommand {
                 bus_id: BusId {
@@ -208,8 +211,10 @@ impl<S: CommitSvc> CommitServiceCounter<S> {
                 },
                 intention: intention::Intention::StringIntention(command.encode()),
             })
-            .await
-            .context("commit_intention failed")?;
+            .await;
+        let Some(response) = commit_response(result)? else {
+            return Ok(None);
+        };
         loop {
             {
                 let mut replay = self.replay.borrow_mut();
@@ -226,7 +231,7 @@ impl<S: CommitSvc> CommitServiceCounter<S> {
                             "counter response at {} disagrees with its logged decision",
                             response.log_position
                         );
-                        return Ok(OperationResult {
+                        return Ok(Some(OperationResult {
                             output: if command.operation.is_write() && !approved {
                                 Err(CounterError::Denied)
                             } else {
@@ -234,11 +239,15 @@ impl<S: CommitSvc> CommitServiceCounter<S> {
                             },
                             tag: response.log_position,
                             completed_at: None,
-                        });
+                        }));
                     }
                 }
             }
-            self.poll_and_process().await?;
+            let response = match self.poll().await {
+                Err(AgentBusError::Timeout(_) | AgentBusError::Unavailable(_)) => return Ok(None),
+                result => result.context("counter blocking_poll failed")?,
+            };
+            self.process_poll(response)?;
         }
     }
 
@@ -254,7 +263,8 @@ impl<S: CommitSvc> CommitServiceCounter<S> {
             .await?
             .tail_position;
         while self.replay.borrow().next_log_position < tail {
-            self.poll_and_process().await?;
+            let response = self.poll().await.context("counter blocking_poll failed")?;
+            self.process_poll(response)?;
         }
         Ok(self.replay.borrow().counter_log())
     }
@@ -339,13 +349,19 @@ where
     }
 }
 
-/// Whether a failed commit-service counter operation may or may not have taken
-/// effect.
-pub fn commit_outcome_unknown(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<CommitError>(),
-        Some(CommitError::Concurrency(_) | CommitError::Timeout(_) | CommitError::Unavailable(_))
-    ) || outcome_unknown(error)
+/// Returns the response or `None` for an expected failure with an unknown outcome.
+pub fn commit_response(
+    result: CommitResult<CommitIntentionOutcome>,
+) -> Result<Option<CommitIntentionOutcome>> {
+    match result {
+        Err(
+            CommitError::Concurrency(_)
+            | CommitError::Timeout(_)
+            | CommitError::Unavailable(_)
+            | CommitError::CheckpointStoreUnavailable(_),
+        ) => Ok(None),
+        result => result.map(Some).context("commit_intention failed"),
+    }
 }
 
 /// Checks the completed operations against the log, and returns the operations

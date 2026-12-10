@@ -12,6 +12,7 @@ mod defs {
 
     use agentbus_api::Environment;
     use agentbus_simulator::Simulator;
+    use anyhow::Context as _;
     use anyhow::Result;
     use conformance::ConformanceFixture;
     use linearizability::history::OperationId;
@@ -176,7 +177,8 @@ mod defs {
                 },
                 CounterOperation::Increment,
             ))
-            .await?;
+            .await?
+            .context("counter should receive a response")?;
         let error = counter
             .execute_counter(CounterCommand::new(
                 OperationId {
@@ -249,7 +251,8 @@ mod defs {
                     },
                     CounterOperation::Increment,
                 ))
-                .await?;
+                .await?
+                .context("counter should receive a response")?;
         }
         fixture
             .get_env()

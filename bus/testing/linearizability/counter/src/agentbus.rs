@@ -20,7 +20,6 @@ use agent_bus_proto_rust::agent_bus::Intention;
 use agent_bus_proto_rust::agent_bus::Payload;
 use agent_bus_proto_rust::agent_bus::Vote;
 use agentbus_api::AgentBus;
-use agentbus_api::AgentBusError;
 use agentbus_api::Environment;
 use agentbus_core::decider::Decider;
 use agentbus_core::vote_trackers::create_vote_tracker_for_decider_policy;
@@ -586,14 +585,6 @@ fn verify_log_evidence(
         );
     }
     Ok(())
-}
-
-/// Whether a failed AgentBus operation may or may not have taken effect.
-pub fn outcome_unknown(error: &anyhow::Error) -> bool {
-    matches!(
-        error.downcast_ref::<AgentBusError>(),
-        Some(AgentBusError::Timeout(_) | AgentBusError::Unavailable(_))
-    )
 }
 
 pub fn decisions(entries: &[BusEntry]) -> HashMap<i64, Decision> {

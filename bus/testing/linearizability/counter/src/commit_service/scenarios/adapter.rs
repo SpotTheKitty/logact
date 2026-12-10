@@ -12,6 +12,7 @@ mod defs {
     use std::rc::Rc;
 
     use agentbus_simulator::Simulator;
+    use anyhow::Context as _;
     use anyhow::Result;
     use futures::channel::oneshot;
     use linearizability::history::OperationId;
@@ -118,8 +119,8 @@ mod defs {
             result
         };
         let (first_result, second_result) = futures::join!(first_task, second_task);
-        let first_result = first_result?;
-        let second_result = second_result?;
+        let first_result = first_result?.context("first client should receive a response")?;
+        let second_result = second_result?.context("second client should receive a response")?;
         let value = first_result.output.unwrap_or_default();
         anyhow::ensure!(
             second_result.output == Ok(value),
