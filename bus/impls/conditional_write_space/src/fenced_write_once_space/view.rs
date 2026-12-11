@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
+use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
-use agentbus_api::WriteFence;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use bytes::Bytes;
@@ -28,10 +28,25 @@ fn map_write_error(error: ConditionalWriteError, address: u64) -> WriteOnceError
     }
 }
 
-pub(super) struct View<C> {
-    space_id: Rc<str>,
-    inner: C,
-    fence: WriteFence,
+pub(super) enum View<C> {
+    Read(ReadView<C>),
+    Write(WriteView<C>),
+}
+
+impl<C: FencedConditionalWriteSpace + Clone> View<C> {
+    pub(super) fn as_read_view(&self) -> ReadView<C> {
+        match self {
+            Self::Read(view) => view.clone(),
+            Self::Write(view) => view.as_read_view(),
+        }
+    }
+
+    pub(super) fn version(&self) -> &FenceVersion {
+        match self {
+            Self::Read(view) => view.version(),
+            Self::Write(view) => view.version(),
+        }
+    }
 }
 
 pub(super) enum ViewOutcome<T> {
@@ -39,13 +54,33 @@ pub(super) enum ViewOutcome<T> {
     Fenced,
 }
 
-impl<C: FencedConditionalWriteSpace + Clone> View<C> {
-    pub(super) fn new(inner: C, space_id: Rc<str>, fence: WriteFence) -> Self {
+#[derive(Clone)]
+pub(super) struct WriteView<C> {
+    space_id: Rc<str>,
+    backing_cws: Rc<C>,
+    fence_version: FenceVersion,
+}
+
+impl<C: FencedConditionalWriteSpace + Clone> WriteView<C> {
+    /// Constructed after successfully installing the writer's fence.
+    pub(super) fn new(backing_cws: C, space_id: Rc<str>, fence_version: FenceVersion) -> Self {
         Self {
-            inner,
+            backing_cws: Rc::new(backing_cws),
             space_id,
-            fence,
+            fence_version,
         }
+    }
+
+    pub(super) fn as_read_view(&self) -> ReadView<C> {
+        ReadView::new(
+            self.backing_cws.clone(),
+            self.space_id.clone(),
+            self.fence_version.clone(),
+        )
+    }
+
+    pub(super) fn version(&self) -> &FenceVersion {
+        &self.fence_version
     }
 
     pub(super) async fn write(
@@ -54,9 +89,10 @@ impl<C: FencedConditionalWriteSpace + Clone> View<C> {
         value: Bytes,
     ) -> WriteOnceResult<ViewOutcome<()>> {
         let outcome = self
-            .inner
+            .backing_cws
+            .as_ref()
             .clone()
-            .write_fenced(&self.space_id, address, None, value, &self.fence.version)
+            .write_fenced(&self.space_id, address, None, value, &self.fence_version)
             .await
             .map_err(|error| map_write_error(error, address))?;
         match outcome {
@@ -67,10 +103,32 @@ impl<C: FencedConditionalWriteSpace + Clone> View<C> {
             }
         }
     }
+}
+
+/// A view identified by an observed or locally installed fence version.
+#[derive(Clone)]
+pub(super) struct ReadView<C> {
+    space_id: Rc<str>,
+    backing_cws: Rc<C>,
+    fence_version: FenceVersion,
+}
+
+impl<C: FencedConditionalWriteSpace> ReadView<C> {
+    pub(super) fn new(backing_cws: Rc<C>, space_id: Rc<str>, fence_version: FenceVersion) -> Self {
+        Self {
+            backing_cws,
+            space_id,
+            fence_version,
+        }
+    }
+
+    pub(super) fn version(&self) -> &FenceVersion {
+        &self.fence_version
+    }
 
     pub(super) async fn read(&self, address: u64) -> WriteOnceResult<ViewOutcome<Option<Bytes>>> {
-        self.query(async |inner| {
-            inner
+        self.query(async |backing_cws| {
+            backing_cws
                 .read(&self.space_id, address)
                 .await
                 .map(|stored| stored.map(|entry| entry.value))
@@ -79,7 +137,7 @@ impl<C: FencedConditionalWriteSpace + Clone> View<C> {
     }
 
     pub(super) async fn tail(&self, window_size: u64) -> WriteOnceResult<ViewOutcome<u64>> {
-        self.query(async |inner| inner.tail(&self.space_id, window_size).await)
+        self.query(async |backing_cws| backing_cws.tail(&self.space_id, window_size).await)
             .await
     }
 
@@ -87,16 +145,16 @@ impl<C: FencedConditionalWriteSpace + Clone> View<C> {
         &self,
         operation: impl AsyncFnOnce(&C) -> ConditionalWriteResult<T>,
     ) -> WriteOnceResult<ViewOutcome<T>> {
-        let value = operation(&self.inner).await.map_err(map_error)?;
-        // A matching version covers the whole query because versions never repeat.
+        let value = operation(&self.backing_cws).await.map_err(map_error)?;
         let current = self
-            .inner
+            .backing_cws
             .read_fence(&self.space_id)
             .await
             .map_err(map_error)?;
-        Ok(match current {
-            Some(fence) if fence.version == self.fence.version => ViewOutcome::Success(value),
-            _ => ViewOutcome::Fenced,
-        })
+        if current.is_some_and(|fence| &fence.version == self.version()) {
+            Ok(ViewOutcome::Success(value))
+        } else {
+            Ok(ViewOutcome::Fenced)
+        }
     }
 }
