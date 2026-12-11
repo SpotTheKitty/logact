@@ -257,7 +257,11 @@ where
     }
 
     fn create_impl(&self) -> Self::Impl {
-        AmbiguousOnceWriteOnceSpace::new(self.inner.create_impl(), APPLY_AMBIGUOUS_WRITE)
+        AmbiguousOnceWriteOnceSpace::new(
+            self.inner.create_impl(),
+            APPLY_AMBIGUOUS_WRITE,
+            self.inner.get_env(),
+        )
     }
 }
 

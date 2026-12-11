@@ -68,6 +68,7 @@ impl InMemoryAgentBusState {
             header: Some(Header {
                 log_position: position,
                 rt_timestamp_ms,
+                nonce: None,
             }),
             payload: Some(payload),
         };

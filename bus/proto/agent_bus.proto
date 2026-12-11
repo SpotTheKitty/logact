@@ -284,6 +284,18 @@ message Header {
   // Wall-clock time when entry was appended (ms since Unix epoch).
   // int64 is common protobuf convention for timestamps.
   int64 rt_timestamp_ms = 2;
+  // Identifies the write that stored this entry across ambiguous storage
+  // outcomes; unset for legacy entries.
+  WriteNonce nonce = 3;
+}
+
+// Identifies one write of an entry: which append (or junk fill) issued it, and
+// which of its attempts it was.
+message WriteNonce {
+  // Random, and the same for every write of one append.
+  sfixed64 append_id = 1;
+  // How many earlier writes the append made before this one.
+  uint32 retry_count = 2;
 }
 
 // Identifies an AgentBus. New code should use this typed message instead of a

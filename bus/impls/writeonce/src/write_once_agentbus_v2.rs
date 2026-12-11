@@ -10,6 +10,7 @@
 //! The WriteOnceSpace handles routing via space_id internally. Multiple WriteOnceAgentBusV2
 //! instances can share the same WriteOnceSpace, enabling testing of contention and retry-on-conflict.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
@@ -27,6 +28,7 @@ use agentbus_api::validate_bus_id;
 use bytes::Bytes;
 use lru::LruCache;
 use prost::Message as ProstMessage;
+use rand::RngExt as _;
 use tracing::debug;
 use tracing::error;
 
@@ -184,6 +186,8 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
         };
 
         let rt_timestamp_ms = environment.with_clock(|c| c.unsafe_wall_time().as_millis() as i64);
+        let append_id: i64 = environment.with_rng(|rng| rng.random());
+        let writes = Cell::new(0);
 
         // Try to write at position; if slot is taken, advance and retry.
         // This handles:
@@ -196,8 +200,14 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
                 .await
                 .expect("a claim without a bound claims a position");
             let position = claim.position();
-            let entry = serialize_entry(&payload, position as i64, rt_timestamp_ms);
-            let error = match self.write_claimed(&bus_id, claim, entry).await {
+            let entry = |retry| {
+                serialize_entry(&payload, position as i64, rt_timestamp_ms, append_id, retry)
+            };
+            let written = self.write_claimed(&bus_id, claim, entry, &writes).await;
+            let error = match self
+                .identify_rewrite(&bus_id, position, append_id, written)
+                .await
+            {
                 (Ok(()), _) => {
                     // Polls stop at the first unwritten position.
                     if let Err(error) = self.fill_unwritten(&sequencer, &bus_id, position).await {
@@ -224,8 +234,8 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
                         log_position: position as i64,
                     });
                 }
-                // The position holds either this entry, from an earlier write that
-                // landed late, or another instance's.
+                // A rewrite found the position written, but reading it back failed or
+                // found it unwritten.
                 (Err(WriteOnceError::AddressAlreadyExists(address)), true) => {
                     AgentBusError::Timeout(
                         anyhow::Error::new(WriteOnceError::AmbiguousWrite(address))
@@ -459,20 +469,23 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
 
     /// Writes `entry` at the claimed position, and while its writes fail, since a
     /// failed write may still land, writes it again up to `MAX_REWRITES` times.
+    /// `entry` serializes the entry for a write after `writes` earlier ones.
     /// Returns the last write's result, and whether it was a rewrite.
     async fn write_claimed(
         &self,
         bus_id: &str,
         claim: Q::Claim<'_>,
-        entry: Bytes,
+        entry: impl Fn(u32) -> Bytes,
+        writes: &Cell<u32>,
     ) -> (WriteOnceResult<()>, bool) {
         let mut space = self.state.borrow().space.clone();
         let space_id = prefixed_space_id(bus_id);
         let mut rewrites = 0;
         let result = loop {
             let result = space
-                .write(&space_id, claim.position(), entry.clone())
+                .write(&space_id, claim.position(), entry(writes.get()))
                 .await;
+            writes.set(writes.get().saturating_add(1));
             if written(&result) || rewrites == MAX_REWRITES {
                 break result;
             }
@@ -482,6 +495,35 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
         (result, rewrites > 0)
     }
 
+    /// Reads back a position a rewrite found written, which holds this append's
+    /// entry, from an earlier write that landed late, if its nonce has this
+    /// append's `append_id`, and otherwise another append's. Returns `written`
+    /// unchanged when the read fails or finds the position unwritten.
+    async fn identify_rewrite(
+        &self,
+        bus_id: &str,
+        position: u64,
+        append_id: i64,
+        written: (WriteOnceResult<()>, bool),
+    ) -> (WriteOnceResult<()>, bool) {
+        let (Err(WriteOnceError::AddressAlreadyExists(_)), true) = written else {
+            return written;
+        };
+        let space = self.state.borrow().space.clone();
+        match space.read(&prefixed_space_id(bus_id), position).await {
+            Ok(Some(stored)) => {
+                let nonce = deserialize_entry(&stored)
+                    .and_then(|entry| entry.header)
+                    .and_then(|header| header.nonce);
+                match nonce {
+                    Some(nonce) if nonce.append_id == append_id => (Ok(()), true),
+                    _ => (Err(WriteOnceError::AddressAlreadyExists(position)), false),
+                }
+            }
+            Ok(None) | Err(_) => written,
+        }
+    }
+
     /// Waits until every position before `end` is written, filling with junk each
     /// one its claim left unwritten, and gives up when a junk write still fails
     /// after its rewrites.
@@ -489,9 +531,11 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
         let environment = self.state.borrow().environment.clone();
         let rt_timestamp_ms = environment.with_clock(|c| c.unsafe_wall_time().as_millis() as i64);
         while let Some(claim) = sequencer.claim(Some(end)).await {
-            let junk = serialize_junk(claim.position() as i64, rt_timestamp_ms);
+            let position = claim.position() as i64;
+            let append_id: i64 = environment.with_rng(|rng| rng.random());
+            let junk = |retry| serialize_junk(position, rt_timestamp_ms, append_id, retry);
             // Any entry fills the position, whoever wrote it.
-            let (result, _) = self.write_claimed(bus_id, claim, junk).await;
+            let (result, _) = self.write_claimed(bus_id, claim, junk, &Cell::new(0)).await;
             if !written(&result) {
                 return result;
             }
@@ -587,11 +631,21 @@ fn written(result: &WriteOnceResult<()>) -> bool {
     }
 }
 
-fn serialize_entry(payload: &Payload, log_position: i64, rt_timestamp_ms: i64) -> Bytes {
+fn serialize_entry(
+    payload: &Payload,
+    log_position: i64,
+    rt_timestamp_ms: i64,
+    append_id: i64,
+    retry: u32,
+) -> Bytes {
     let entry = BusEntry {
         header: Some(Header {
             log_position,
             rt_timestamp_ms,
+            nonce: Some(WriteNonce {
+                append_id,
+                retry_count: retry,
+            }),
         }),
         payload: Some(payload.clone()),
     };
@@ -600,11 +654,15 @@ fn serialize_entry(payload: &Payload, log_position: i64, rt_timestamp_ms: i64) -
 
 /// Junk, which readers skip, filling a position whose append failed in place of
 /// its entry.
-fn serialize_junk(log_position: i64, rt_timestamp_ms: i64) -> Bytes {
+fn serialize_junk(log_position: i64, rt_timestamp_ms: i64, append_id: i64, retry: u32) -> Bytes {
     let entry = BusEntry {
         header: Some(Header {
             log_position,
             rt_timestamp_ms,
+            nonce: Some(WriteNonce {
+                append_id,
+                retry_count: retry,
+            }),
         }),
         payload: Some(Payload {
             payload: Some(payload::Payload::Junk(Junk {})),

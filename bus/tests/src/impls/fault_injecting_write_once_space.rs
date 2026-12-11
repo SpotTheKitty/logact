@@ -24,20 +24,26 @@ use crate::common::fault_config::Fate;
 use crate::common::fault_config::FaultConfig;
 use crate::simulator::Simulator;
 
+/// How long the ambiguous write takes to fail, as a write that times out does.
+const AMBIGUOUS_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// Injects one ambiguous write, optionally applying the attempted write first.
+/// It fails after `AMBIGUOUS_WRITE_TIMEOUT`, so other writers can act meanwhile.
 #[derive(Clone)]
 pub struct AmbiguousOnceWriteOnceSpace<W> {
     inner: W,
     ambiguous_next_write: Rc<Cell<bool>>,
     apply_ambiguous_write: bool,
+    env: Rc<Simulator>,
 }
 
 impl<W> AmbiguousOnceWriteOnceSpace<W> {
-    pub fn new(inner: W, apply_ambiguous_write: bool) -> Self {
+    pub fn new(inner: W, apply_ambiguous_write: bool, env: Rc<Simulator>) -> Self {
         Self {
             inner,
             ambiguous_next_write: Rc::new(Cell::new(true)),
             apply_ambiguous_write,
+            env,
         }
     }
 }
@@ -52,6 +58,7 @@ impl<W: WriteOnceSpace> WriteOnceSpace for AmbiguousOnceWriteOnceSpace<W> {
             if self.apply_ambiguous_write {
                 self.inner.write(space_id, address, value.clone()).await?;
             }
+            self.env.sleep(AMBIGUOUS_WRITE_TIMEOUT).await;
             return Err(WriteOnceError::AmbiguousWrite(address));
         }
 
@@ -163,7 +170,6 @@ impl<W: WriteOnceSpace + Clone + 'static, LatencyMs: Distribution<u64> + Clone +
 mod tests {
 
     use agentbus_api::AgentBus;
-    use agentbus_api::AgentBusError;
     use agentbus_api::AppendRequest;
     use agentbus_api::BusId;
     use agentbus_api::ConditionalWriteError;
@@ -266,7 +272,12 @@ mod tests {
                     .log_position,
                 0
             );
-            assert!(matches!(result, Err(AgentBusError::Timeout(_))));
+            assert_eq!(
+                result
+                    .expect("the nonce should resolve the conflicted append")
+                    .log_position,
+                0
+            );
         });
     }
 }

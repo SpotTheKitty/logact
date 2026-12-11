@@ -24,8 +24,13 @@
 
 #[conformance_macros::scenarios(agentbus_fault_injection_list)]
 mod defs {
+    use agent_bus_proto_rust::agent_bus::AppendRequest;
+    use agent_bus_proto_rust::agent_bus::BusId;
+    use agent_bus_proto_rust::agent_bus::PollRequest;
+    use agentbus_api::AgentBus;
     use anyhow::Result;
 
+    use crate::common::helpers::variant_name_to_payload;
     use crate::fault_injection_helpers::BUS_LEVEL_OUTCOMES;
     use crate::fault_injection_helpers::V2_RARE_SPACE_LEVEL_OUTCOMES;
     use crate::fault_injection_helpers::V2_SPACE_LEVEL_OUTCOMES;
@@ -55,8 +60,6 @@ mod defs {
         Ok(())
     }
 
-    #[scenario_for(agentbus_tests::SpaceAmbiguousWriteOccupiedV2, suffix = occupied_slot_v2, sim_only)]
-    #[scenario_for(agentbus_tests::SpaceAmbiguousWriteOccupiedV2Windowed, suffix = occupied_slot_v2_windowed, sim_only)]
     pub async fn run_ambiguous_write_with_commit<F>(fixture: &F) -> Result<()>
     where
         F: AgentBusTestFixture + ConformanceFixture<Env = Simulator, Impl: Clone>,
@@ -71,14 +74,85 @@ mod defs {
         Ok(())
     }
 
-    // V2 writes the entry again, which lands.
+    // V2 writes the entry again, which lands or finds the first write by its nonce.
     #[scenario_for(agentbus_tests::SpaceAmbiguousWriteEmptyV2, suffix = empty_slot_v2, sim_only)]
     #[scenario_for(agentbus_tests::SpaceAmbiguousWriteEmptyV2Windowed, suffix = empty_slot_v2_windowed, sim_only)]
+    #[scenario_for(agentbus_tests::SpaceAmbiguousWriteOccupiedV2, suffix = occupied_slot_v2, sim_only)]
+    #[scenario_for(agentbus_tests::SpaceAmbiguousWriteOccupiedV2Windowed, suffix = occupied_slot_v2_windowed, sim_only)]
     pub async fn run_ambiguous_write_recovers<F>(fixture: &F) -> Result<()>
     where
         F: AgentBusTestFixture + ConformanceFixture<Env = Simulator, Impl: Clone>,
     {
         run_fault_test(fixture.create_impl(), fixture.get_env(), true, true, None);
+        Ok(())
+    }
+
+    /// Two buses race to append over a shared space where each one's first write
+    /// is ambiguous and lost. One rewrite lands; the other finds the position
+    /// written, reads back another append's nonce, and appends at the next
+    /// position. Each append lands once, and each entry's `retry_count` counts the
+    /// writes its append made before the one that stored it.
+    #[scenario_for(agentbus_tests::SpaceAmbiguousWriteEmptyV2, suffix = empty_slot_v2, sim_only)]
+    #[scenario_for(agentbus_tests::SpaceAmbiguousWriteEmptyV2Windowed, suffix = empty_slot_v2_windowed, sim_only)]
+    pub async fn run_ambiguous_write_racing_another_append<F>(fixture: &F) -> Result<()>
+    where
+        F: AgentBusTestFixture + ConformanceFixture<Env = Simulator>,
+    {
+        let env = fixture.get_env();
+        let bus_id = BusId {
+            agent_bus_id: "race".to_owned(),
+        };
+        let appends = [(); 2].map(|()| {
+            let (bus, bus_id) = (fixture.create_impl(), bus_id.clone());
+            env.spawn(async move {
+                bus.append(AppendRequest {
+                    bus_id: Some(bus_id),
+                    payload: Some(variant_name_to_payload("intention")),
+                })
+                .await
+            })
+        });
+        let mut positions = Vec::new();
+        for append in appends {
+            positions.push(
+                append
+                    .await?
+                    .expect("each append should recover")
+                    .log_position,
+            );
+        }
+        positions.sort();
+        assert_eq!(
+            positions,
+            [0, 1],
+            "the appends should take distinct positions"
+        );
+
+        let entries = fixture
+            .create_impl()
+            .poll(PollRequest {
+                bus_id: Some(bus_id),
+                start_log_position: 0,
+                max_entries: 10,
+                filter: None,
+            })
+            .await?
+            .entries;
+        let retries: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .header
+                    .as_ref()
+                    .and_then(|header| header.nonce.as_ref())
+                    .map(|nonce| nonce.retry_count)
+            })
+            .collect();
+        assert_eq!(
+            retries,
+            [Some(1), Some(2)],
+            "the first append lands on its rewrite; the second takes a third write"
+        );
         Ok(())
     }
 
