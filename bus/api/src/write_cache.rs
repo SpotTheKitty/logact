@@ -12,7 +12,7 @@ use rand::RngExt as _;
 use thiserror::Error;
 
 use crate::Environment;
-use crate::WriteFence;
+use crate::FenceVersion;
 
 /// Names one writer's tenure in a write cache. The cache mints it, so a
 /// delayed or repeated `create` only yields an id that no fence names.
@@ -50,13 +50,13 @@ pub enum WriteCacheError {
 }
 pub type WriteCacheResult<T> = Result<T, WriteCacheError>;
 
-/// Where a tenure's entries are persisted: the space, and the fence that
-/// names the tenure. The fence only exists once it names the tenure's id, so
-/// the cache learns the target from writes rather than from `create`.
+/// The space and fence version under which an entry will be persisted.
+/// The fence names the tenure's id, so the cache learns the target from
+/// writes rather than from `create`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FencedSpaceId {
     pub space_id: String,
-    pub fence: WriteFence,
+    pub fence_version: FenceVersion,
 }
 
 /// A buffer of acknowledged writes, one per writer's tenure on a space. A

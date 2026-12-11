@@ -6,12 +6,12 @@
  */
 
 use agentbus_api::ConditionalWriteError;
+use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedSpaceId;
 use agentbus_api::FencedWriteOutcome;
 use agentbus_api::WriteCacheError;
 use agentbus_api::WriteCacheResult;
-use agentbus_api::WriteFence;
 use anyhow::anyhow;
 use bytes::Bytes;
 
@@ -49,7 +49,7 @@ where
                 persist(
                     backing,
                     &target.space_id,
-                    &target.fence,
+                    &target.fence_version,
                     address,
                     value.clone(),
                 )
@@ -66,13 +66,13 @@ where
 async fn persist<C: FencedConditionalWriteSpace + Clone>(
     backing: &C,
     space_id: &str,
-    fence: &WriteFence,
+    fence_version: &FenceVersion,
     address: u64,
     value: Bytes,
 ) -> WriteCacheResult<()> {
     let written = backing
         .clone()
-        .write_fenced(space_id, address, None, value.clone(), fence.clone())
+        .write_fenced(space_id, address, None, value.clone(), fence_version)
         .await
         .map_err(map_error)?;
     match written {

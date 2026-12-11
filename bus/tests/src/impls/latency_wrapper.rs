@@ -17,6 +17,7 @@ use agentbus_api::AuthorizationError;
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
+use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
 use agentbus_api::RequestContext;
@@ -201,7 +202,7 @@ impl<T: FencedConditionalWriteSpace + Clone + 'static> FencedConditionalWriteSpa
     async fn write_fence(
         &mut self,
         space_id: &str,
-        expected_version: Option<Version>,
+        expected_version: Option<FenceVersion>,
         value: Bytes,
     ) -> ConditionalWriteResult<Option<WriteFence>> {
         let space_id = space_id.to_owned();
@@ -222,10 +223,10 @@ impl<T: FencedConditionalWriteSpace + Clone + 'static> FencedConditionalWriteSpa
         address: u64,
         expected_version: Option<Version>,
         value: Bytes,
-        fence: WriteFence,
+        fence_version: &FenceVersion,
     ) -> ConditionalWriteResult<FencedWriteOutcome> {
         let owned_space_id = space_id.to_owned();
-        let written_fence = fence.clone();
+        let written_fence_version = fence_version.clone();
         let outcome = self
             .call_mut(async move |mut space| {
                 space
@@ -234,7 +235,7 @@ impl<T: FencedConditionalWriteSpace + Clone + 'static> FencedConditionalWriteSpa
                         address,
                         expected_version,
                         value,
-                        written_fence,
+                        &written_fence_version,
                     )
                     .await
             })
@@ -244,7 +245,11 @@ impl<T: FencedConditionalWriteSpace + Clone + 'static> FencedConditionalWriteSpa
             return Ok(outcome);
         }
         Ok(
-            if self.read_fence(space_id).await?.map(|slot| slot.version) == Some(fence.version) {
+            if self
+                .read_fence(space_id)
+                .await?
+                .is_some_and(|slot| &slot.version == fence_version)
+            {
                 FencedWriteOutcome::AddressConflict
             } else {
                 FencedWriteOutcome::FenceMismatch

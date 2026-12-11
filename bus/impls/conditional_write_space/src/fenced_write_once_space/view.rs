@@ -56,7 +56,7 @@ impl<C: FencedConditionalWriteSpace + Clone> View<C> {
         let outcome = self
             .inner
             .clone()
-            .write_fenced(&self.space_id, address, None, value, self.fence.clone())
+            .write_fenced(&self.space_id, address, None, value, &self.fence.version)
             .await
             .map_err(|error| map_write_error(error, address))?;
         match outcome {

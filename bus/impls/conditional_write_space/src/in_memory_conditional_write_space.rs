@@ -14,6 +14,7 @@ use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::Environment;
+use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
 use agentbus_api::TtlCheck;
@@ -180,7 +181,7 @@ impl FencedConditionalWriteSpace for InMemoryConditionalWriteSpace {
             .get(space_id)
             .filter(|entry| entry.is_live(check))
             .map(|entry| WriteFence {
-                version: entry.value.version.clone(),
+                version: FenceVersion(entry.value.version.clone()),
                 value: entry.value.value.clone(),
             }))
     }
@@ -188,17 +189,18 @@ impl FencedConditionalWriteSpace for InMemoryConditionalWriteSpace {
     async fn write_fence(
         &mut self,
         space_id: &str,
-        expected_version: Option<Version>,
+        expected_version: Option<FenceVersion>,
         value: Bytes,
     ) -> ConditionalWriteResult<Option<WriteFence>> {
         let check = self.check();
         let mut fences = self.fences.borrow_mut();
-        if !is_version_match_and_alive(fences.get(space_id), check, expected_version.as_ref()) {
+        let expected = expected_version.as_ref().map(|version| &version.0);
+        if !is_version_match_and_alive(fences.get(space_id), check, expected) {
             return Ok(None);
         }
         let entry = self.new_entry(value, check);
         let fence = WriteFence {
-            version: entry.value.version.clone(),
+            version: FenceVersion(entry.value.version.clone()),
             value: entry.value.value.clone(),
         };
         fences.insert(space_id.to_owned(), entry);
@@ -211,14 +213,13 @@ impl FencedConditionalWriteSpace for InMemoryConditionalWriteSpace {
         address: u64,
         expected_version: Option<Version>,
         value: Bytes,
-        fence: WriteFence,
+        fence_version: &FenceVersion,
     ) -> ConditionalWriteResult<FencedWriteOutcome> {
         let check = self.check();
-        let holds_fence = self
-            .fences
-            .borrow()
-            .get(space_id)
-            .is_some_and(|entry| entry.is_live(check) && entry.value.version == fence.version);
+        let holds_fence =
+            self.fences.borrow().get(space_id).is_some_and(|entry| {
+                entry.is_live(check) && entry.value.version == fence_version.0
+            });
         if !holds_fence {
             return Ok(FencedWriteOutcome::FenceMismatch);
         }

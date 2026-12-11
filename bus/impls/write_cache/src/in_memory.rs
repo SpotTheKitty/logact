@@ -11,13 +11,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use agentbus_api::Environment;
+use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedSpaceId;
 use agentbus_api::WriteCache;
 use agentbus_api::WriteCacheError;
 use agentbus_api::WriteCacheId;
 use agentbus_api::WriteCacheResult;
-use agentbus_api::WriteFence;
 use bytes::Bytes;
 
 use crate::persist_all;
@@ -25,8 +25,8 @@ use crate::persist_all;
 #[derive(Default)]
 struct Tenure {
     sealed: bool,
-    /// Each entry with the fence its write named, by space and address.
-    pending: BTreeMap<(String, u64), (WriteFence, Bytes)>,
+    /// Each entry with its fence version, keyed by space and address.
+    pending: BTreeMap<(String, u64), (FenceVersion, Bytes)>,
 }
 
 /// Shared volatile tenure storage, retained across cache replica recreation.
@@ -83,7 +83,7 @@ impl<C: FencedConditionalWriteSpace + Clone> WriteCache for InMemoryWriteCache<C
         }
         tenure.pending.insert(
             (target.space_id.clone(), address),
-            (target.fence.clone(), value),
+            (target.fence_version.clone(), value),
         );
         Ok(())
     }
@@ -95,10 +95,10 @@ impl<C: FencedConditionalWriteSpace + Clone> WriteCache for InMemoryWriteCache<C
                 tenure
                     .pending
                     .iter()
-                    .map(|((space_id, address), (fence, value))| {
+                    .map(|((space_id, address), (fence_version, value))| {
                         let target = FencedSpaceId {
                             space_id: space_id.clone(),
-                            fence: fence.clone(),
+                            fence_version: fence_version.clone(),
                         };
                         (target, *address, value.clone())
                     })
@@ -108,7 +108,7 @@ impl<C: FencedConditionalWriteSpace + Clone> WriteCache for InMemoryWriteCache<C
         persist_all(&self.backing, entries, |target, address, value| {
             if let Some(tenure) = self.storage.tenures.borrow_mut().get_mut(id) {
                 let key = (target.space_id, address);
-                if tenure.pending.get(&key) == Some(&(target.fence, value)) {
+                if tenure.pending.get(&key) == Some(&(target.fence_version, value)) {
                     tenure.pending.remove(&key);
                 }
             }

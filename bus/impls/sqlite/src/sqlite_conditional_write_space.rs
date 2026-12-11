@@ -8,6 +8,7 @@
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
+use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
 use agentbus_api::Version;
@@ -222,7 +223,7 @@ impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
                     let version: i64 = row.get(0)?;
                     let val: Vec<u8> = row.get(1)?;
                     Ok(WriteFence {
-                        version: version_from_u64(version as u64),
+                        version: FenceVersion(version_from_u64(version as u64)),
                         value: Bytes::from(val),
                     })
                 },
@@ -235,7 +236,7 @@ impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
     async fn write_fence(
         &mut self,
         space_id: &str,
-        expected_version: Option<Version>,
+        expected_version: Option<FenceVersion>,
         value: Bytes,
     ) -> ConditionalWriteResult<Option<WriteFence>> {
         let Some(expected) = expected_version else {
@@ -249,11 +250,11 @@ impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
                 .await
                 .map_err(write_error)?;
             return Ok((changed > 0).then(|| WriteFence {
-                version: version_from_u64(0),
+                version: FenceVersion(version_from_u64(0)),
                 value,
             }));
         };
-        let current = version_to_u64(&expected)?;
+        let current = version_to_u64(&expected.0)?;
         let changed = self
             .db
             .execute(
@@ -269,7 +270,7 @@ impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
             .await
             .map_err(write_error)?;
         Ok((changed > 0).then(|| WriteFence {
-            version: version_from_u64(current + 1),
+            version: FenceVersion(version_from_u64(current + 1)),
             value,
         }))
     }
@@ -280,10 +281,10 @@ impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
         address: u64,
         expected_version: Option<Version>,
         value: Bytes,
-        fence: WriteFence,
+        fence_version: &FenceVersion,
     ) -> ConditionalWriteResult<FencedWriteOutcome> {
         let address = to_sqlite_address(address)?;
-        let fence_version = version_to_u64(&fence.version)? as i64;
+        let expected_fence_version = version_to_u64(&fence_version.0)? as i64;
         let Some(expected) = expected_version else {
             let changed = self
                 .db
@@ -297,12 +298,14 @@ impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
                         space_id.to_owned(),
                         address,
                         SqliteBlob(value),
-                        fence_version,
+                        expected_fence_version,
                     ),
                 )
                 .await
                 .map_err(write_error)?;
-            return self.fenced_outcome(space_id, changed, 0, fence).await;
+            return self
+                .fenced_outcome(space_id, changed, 0, fence_version)
+                .await;
         };
         let current = version_to_u64(&expected)?;
         let changed = self
@@ -319,12 +322,12 @@ impl FencedConditionalWriteSpace for SqliteConditionalWriteSpace {
                     space_id.to_owned(),
                     address,
                     current as i64,
-                    fence_version,
+                    expected_fence_version,
                 ),
             )
             .await
             .map_err(write_error)?;
-        self.fenced_outcome(space_id, changed, current + 1, fence)
+        self.fenced_outcome(space_id, changed, current + 1, fence_version)
             .await
     }
 }
@@ -338,13 +341,17 @@ impl SqliteConditionalWriteSpace {
         space_id: &str,
         changed: usize,
         version: u64,
-        fence: WriteFence,
+        fence_version: &FenceVersion,
     ) -> ConditionalWriteResult<FencedWriteOutcome> {
         if changed > 0 {
             return Ok(FencedWriteOutcome::Written(version_from_u64(version)));
         }
         Ok(
-            if self.read_fence(space_id).await?.map(|slot| slot.version) == Some(fence.version) {
+            if self
+                .read_fence(space_id)
+                .await?
+                .is_some_and(|slot| &slot.version == fence_version)
+            {
                 FencedWriteOutcome::AddressConflict
             } else {
                 FencedWriteOutcome::FenceMismatch

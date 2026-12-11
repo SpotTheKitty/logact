@@ -41,6 +41,7 @@ pub use any_helpers::unpack_any;
 pub use conditional_write_space::ConditionalWriteError;
 pub use conditional_write_space::ConditionalWriteResult;
 pub use conditional_write_space::ConditionalWriteSpace;
+pub use conditional_write_space::FenceVersion;
 pub use conditional_write_space::FencedConditionalWriteSpace;
 pub use conditional_write_space::FencedWriteOutcome;
 pub use conditional_write_space::Version;

@@ -44,7 +44,7 @@ mod defs {
             .context("fence write conflicted")?;
         Ok(FencedSpaceId {
             space_id: space_id.to_owned(),
-            fence,
+            fence_version: fence.version,
         })
     }
 

@@ -8,6 +8,7 @@
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
+use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
 use agentbus_api::Version;
@@ -238,24 +239,30 @@ impl FencedConditionalWriteSpace for DynamoConditionalWriteSpace {
         Ok(self
             .get_entry(space_id, FENCE_SORT_KEY.to_owned())
             .await?
-            .map(|VersionedValue { version, value }| WriteFence { version, value }))
+            .map(|VersionedValue { version, value }| WriteFence {
+                version: FenceVersion(version),
+                value,
+            }))
     }
 
     async fn write_fence(
         &mut self,
         space_id: &str,
-        expected_version: Option<Version>,
+        expected_version: Option<FenceVersion>,
         value: Bytes,
     ) -> ConditionalWriteResult<Option<WriteFence>> {
         Ok(self
             .put_entry(
                 space_id,
                 FENCE_SORT_KEY.to_owned(),
-                expected_version,
+                expected_version.map(|version| version.0),
                 value.clone(),
             )
             .await?
-            .map(|version| WriteFence { version, value }))
+            .map(|version| WriteFence {
+                version: FenceVersion(version),
+                value,
+            }))
     }
 
     async fn write_fenced(
@@ -264,12 +271,13 @@ impl FencedConditionalWriteSpace for DynamoConditionalWriteSpace {
         address: u64,
         expected_version: Option<Version>,
         value: Bytes,
-        fence: WriteFence,
+        fence_version: &FenceVersion,
     ) -> ConditionalWriteResult<FencedWriteOutcome> {
-        let fence_version = try_version_to_u64(&fence.version).ok_or_else(|| {
+        let FenceVersion(version) = fence_version;
+        let fence_version = try_version_to_u64(version).ok_or_else(|| {
             ConditionalWriteError::InternalError(anyhow!(
                 "invalid fence version: expected 8 bytes, got {}",
-                fence.version.0.len()
+                version.0.len()
             ))
         })?;
         let Some((new_version, condition_expr, condition_val)) =

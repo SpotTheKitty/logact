@@ -77,11 +77,15 @@ pub trait ConditionalWriteSpace {
     ) -> impl std::future::Future<Output = ConditionalWriteResult<u64>>;
 }
 
+/// Opaque version token for a space's fence slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FenceVersion(pub Version);
+
 /// A space's fence slot as read or written. `write_fenced` checks only
 /// `version`; `value` is what the slot held at that version.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriteFence {
-    pub version: Version,
+    pub version: FenceVersion,
     pub value: Bytes,
 }
 
@@ -122,17 +126,17 @@ pub trait FencedConditionalWriteSpace: ConditionalWriteSpace {
     ) -> impl std::future::Future<Output = ConditionalWriteResult<Option<WriteFence>>>;
 
     /// Conditionally write the space's fence slot, with the semantics of
-    /// [`ConditionalWriteSpace::write`]. Returns the new fence for
-    /// `write_fenced`.
+    /// [`ConditionalWriteSpace::write`]. Returns the new fence, whose version
+    /// can be used by `write_fenced`.
     fn write_fence(
         &mut self,
         space_id: &str,
-        expected_version: Option<Version>,
+        expected_version: Option<FenceVersion>,
         value: Bytes,
     ) -> impl std::future::Future<Output = ConditionalWriteResult<Option<WriteFence>>>;
 
     /// [`ConditionalWriteSpace::write`], but only while the fence slot is still
-    /// at `fence.version`. Returns [`FencedWriteOutcome::FenceMismatch`] if the
+    /// at `fence_version`. Returns [`FencedWriteOutcome::FenceMismatch`] if the
     /// slot isn't, even if the address doesn't match either, and
     /// [`FencedWriteOutcome::AddressConflict`] if only the address doesn't.
     ///
@@ -148,6 +152,6 @@ pub trait FencedConditionalWriteSpace: ConditionalWriteSpace {
         address: u64,
         expected_version: Option<Version>,
         value: Bytes,
-        fence: WriteFence,
+        fence_version: &FenceVersion,
     ) -> impl std::future::Future<Output = ConditionalWriteResult<FencedWriteOutcome>>;
 }

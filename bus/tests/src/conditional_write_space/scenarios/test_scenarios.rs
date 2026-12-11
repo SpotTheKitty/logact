@@ -13,6 +13,7 @@ mod defs {
 
     use agentbus_api::ConditionalWriteError;
     use agentbus_api::ConditionalWriteSpace;
+    use agentbus_api::FenceVersion;
     use agentbus_api::FencedConditionalWriteSpace;
     use agentbus_api::FencedWriteOutcome;
     use agentbus_api::Version;
@@ -616,7 +617,7 @@ mod defs {
     async fn write_fence<C: FencedConditionalWriteSpace>(
         client: &mut C,
         space_id: &str,
-        expected_version: Option<Version>,
+        expected_version: Option<FenceVersion>,
         value: &'static str,
     ) -> Result<WriteFence> {
         let fence = client
@@ -643,7 +644,7 @@ mod defs {
                 FENCED_ADDRESS,
                 expected_version,
                 Bytes::from(value),
-                fence.clone(),
+                &fence.version,
             )
             .await?)
     }
@@ -916,7 +917,7 @@ mod defs {
         assert!(
             matches!(
                 client
-                    .write_fenced(DEFAULT_SPACE, 0, None, Bytes::from("data"), fence.clone())
+                    .write_fenced(DEFAULT_SPACE, 0, None, Bytes::from("data"), &fence.version)
                     .await?,
                 FencedWriteOutcome::Written(_)
             ),
@@ -931,7 +932,7 @@ mod defs {
         );
         assert_eq!(
             client
-                .write_fenced(DEFAULT_SPACE, 1, None, Bytes::from("data"), fence)
+                .write_fenced(DEFAULT_SPACE, 1, None, Bytes::from("data"), &fence.version)
                 .await?,
             FencedWriteOutcome::FenceMismatch,
             "an expired fence must reject the write"
