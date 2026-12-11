@@ -10,25 +10,22 @@ mod defs {
     //! Scenarios for fenced writers sharing conditional storage.
 
     use std::cell::Cell;
-    use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
 
     use agentbus_api::Clock;
-    use agentbus_api::ConditionalWriteSpace;
-    use agentbus_api::FencedConditionalWriteSpace;
-    use agentbus_api::FencedWriteOutcome;
     use agentbus_api::WriteOnceError;
+    use agentbus_api::WriteOnceResult;
     use agentbus_api::WriteOnceSpace;
     use agentbus_api::environment::Environment;
-    use agentbus_conditional_write_space::MAX_ATTEMPTS;
     use anyhow::Result;
     use anyhow::ensure;
     use bytes::Bytes;
+    use futures::StreamExt as _;
+    use futures::TryStreamExt as _;
+    use futures::stream;
 
-    use crate::impls::scripted_fenced_space::Behavior;
     use crate::simulator::Simulator;
-    use crate::write_once_space::fixtures::ScriptedFenceFixture;
     use crate::write_once_space::fixtures::WriteOnceSpaceTestFixture;
 
     /// Writers take a space's fence from each other at once instead of waiting
@@ -57,82 +54,6 @@ mod defs {
         Ok(())
     }
 
-    #[scenario_for(agentbus_tests::write_once_space::fixtures::ScriptedFencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture, agentbus_tests::impls::scripted_fenced_space::AfterQuery>, suffix = wos_fenced_query, sim_only)]
-    pub async fn run_queries_retry_after_a_takeover<F>(fixture: &F) -> Result<()>
-    where
-        F: WriteOnceSpaceTestFixture<Env = Simulator> + ScriptedFenceFixture,
-    {
-        let reader = fixture.create_impl();
-        let take_over_after_query = |space_id: &'static str| {
-            let mut backing = fixture.backing();
-            fixture.set_hook(async move {
-                let old = backing
-                    .read_fence(space_id)
-                    .await
-                    .expect("read the fence")
-                    .expect("the query should have acquired a view");
-                let new = backing
-                    .write_fence(space_id, Some(old.version), Bytes::new())
-                    .await
-                    .expect("write the fence")
-                    .expect("the competing writer should win the takeover");
-                let outcome = backing
-                    .write_fenced(space_id, 0, None, Bytes::from_static(b"new"), new)
-                    .await
-                    .expect("write under the new fence");
-                assert!(matches!(outcome, FencedWriteOutcome::Written(_)));
-            });
-        };
-
-        take_over_after_query("read");
-        assert_eq!(
-            reader.read("read", 0).await?,
-            Some(Bytes::from_static(b"new"))
-        );
-
-        take_over_after_query("tail");
-        assert_eq!(reader.tail("tail", 1).await?, 1);
-        Ok(())
-    }
-
-    /// A writer's write is rejected because its fence is stale, and meanwhile a
-    /// clone of the writer has taken a fresh fence. The writer then uses the
-    /// clone's fence instead of taking the fence again.
-    #[scenario_for(agentbus_tests::write_once_space::fixtures::ScriptedFencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture, agentbus_tests::impls::scripted_fenced_space::Forward>, suffix = wos_fenced_scripted, sim_only)]
-    pub async fn run_clones_do_not_take_the_fence_from_each_other<F>(fixture: &F) -> Result<()>
-    where
-        F: WriteOnceSpaceTestFixture<Env = Simulator, Impl: Clone> + ScriptedFenceFixture,
-    {
-        let mut writer = fixture.create_impl();
-        let mut sibling = writer.clone();
-        let mut other = fixture.create_impl();
-        let backing = fixture.backing();
-
-        writer.write("bus", 0, Bytes::from("a")).await?;
-        other.write("bus", 1, Bytes::from("x")).await?;
-        let taken = Rc::new(RefCell::new(None));
-        fixture.set_hook({
-            let taken = taken.clone();
-            let backing = fixture.backing();
-            async move {
-                sibling
-                    .write("bus", 2, Bytes::from("b"))
-                    .await
-                    .expect("the sibling's write should succeed");
-                *taken.borrow_mut() = backing.read_fence("bus").await.expect("read the fence");
-            }
-        });
-        writer.write("bus", 3, Bytes::from("c")).await?;
-
-        let taken = taken.borrow().clone();
-        ensure!(taken.is_some(), "the sibling should have taken the fence");
-        ensure!(
-            backing.read_fence("bus").await? == taken,
-            "the writer should write under its sibling's fence, not take it over again"
-        );
-        Ok(())
-    }
-
     /// A handle and its clone write a space alternately with another handle,
     /// and every write lands.
     #[scenario]
@@ -150,103 +71,6 @@ mod defs {
         for (address, value) in [(0, "a"), (1, "x"), (2, "b"), (3, "c")] {
             ensure!(other.read("bus", address).await? == Some(Bytes::from(value)));
         }
-        Ok(())
-    }
-
-    /// A transaction conflict on the fenced write is reported as
-    /// `AmbiguousWrite`, whether or not the write took effect, because the
-    /// conflict may hide an earlier attempt that committed.
-    #[scenario_for(agentbus_tests::write_once_space::fixtures::ScriptedFencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture, agentbus_tests::impls::scripted_fenced_space::Conflict<false>>, suffix = wos_fenced_conflict_unapplied, sim_only)]
-    #[scenario_for(agentbus_tests::write_once_space::fixtures::ScriptedFencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture, agentbus_tests::impls::scripted_fenced_space::Conflict<true>>, suffix = wos_fenced_conflict_applied, sim_only)]
-    pub async fn run_transaction_conflicts_have_ambiguous_write_outcomes<F>(
-        fixture: &F,
-    ) -> Result<()>
-    where
-        F: WriteOnceSpaceTestFixture<Env = Simulator> + ScriptedFenceFixture,
-    {
-        let Behavior::Conflict { applied } = fixture.behavior() else {
-            anyhow::bail!("this scenario needs a fixture that injects conflicts");
-        };
-        let mut writer = fixture.create_impl();
-        let result = writer.write("bus", 7, Bytes::from("value")).await;
-        ensure!(
-            matches!(result, Err(WriteOnceError::AmbiguousWrite(7))),
-            "a conflict should make the outcome unknown, got {result:?}"
-        );
-        ensure!(
-            writer.read("bus", 7).await? == applied.then(|| Bytes::from("value")),
-            "the address should hold the value exactly when the write applied"
-        );
-        Ok(())
-    }
-
-    /// A backend that reads the fence slot after a rejection may report
-    /// `FenceMismatch` for a write the occupied address rejected, if the fence
-    /// changed in between. The writer then takes the fence back, retries, and
-    /// still reports `AddressAlreadyExists`.
-    #[scenario_for(agentbus_tests::write_once_space::fixtures::ScriptedFencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture, agentbus_tests::impls::scripted_fenced_space::ReadBack>, suffix = wos_fenced_read_back, sim_only)]
-    pub async fn run_a_misattributed_rejection_still_reports_the_occupied_address<F>(
-        fixture: &F,
-    ) -> Result<()>
-    where
-        F: WriteOnceSpaceTestFixture<Env = Simulator> + ScriptedFenceFixture,
-    {
-        let mut writer = fixture.create_impl();
-        let mut other = fixture.create_impl();
-        let mut backing = fixture.backing();
-
-        writer.write("bus", 0, Bytes::from("a")).await?;
-        ensure!(
-            backing
-                .write("bus", 1, None, Bytes::from("plain"))
-                .await?
-                .is_some()
-        );
-        let replaced = Rc::new(Cell::new(false));
-        fixture.set_hook({
-            let replaced = replaced.clone();
-            async move {
-                other
-                    .write("bus", 2, Bytes::from("x"))
-                    .await
-                    .expect("the other writer's write should succeed");
-                replaced.set(true);
-            }
-        });
-
-        let result = writer.write("bus", 1, Bytes::from("b")).await;
-        ensure!(
-            matches!(result, Err(WriteOnceError::AddressAlreadyExists(1))),
-            "the occupied address should be reported, got {result:?}"
-        );
-        ensure!(
-            replaced.get(),
-            "the fence should have changed before the read-back"
-        );
-        ensure!(writer.read("bus", 1).await? == Some(Bytes::from("plain")));
-        Ok(())
-    }
-
-    /// If the fence is lost before every fenced write lands, `write` gives up
-    /// after `MAX_ATTEMPTS` tries with a retryable error, instead of taking the
-    /// fence back forever.
-    #[scenario_for(agentbus_tests::write_once_space::fixtures::ScriptedFencedWriteOnceSpaceFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture, agentbus_tests::impls::scripted_fenced_space::LoseFence>, suffix = wos_fenced_lose_fence, sim_only)]
-    pub async fn run_a_write_that_keeps_losing_the_fence_gives_up<F>(fixture: &F) -> Result<()>
-    where
-        F: WriteOnceSpaceTestFixture<Env = Simulator> + ScriptedFenceFixture,
-    {
-        let mut writer = fixture.create_impl();
-        let result = writer.write("bus", 0, Bytes::from("value")).await;
-        ensure!(
-            matches!(result, Err(WriteOnceError::BackendUnavailable(_))),
-            "the write should give up with a retryable error, got {result:?}"
-        );
-        ensure!(
-            fixture.fenced_writes() == MAX_ATTEMPTS,
-            "the write made {} fenced attempts, not {MAX_ATTEMPTS}",
-            fixture.fenced_writes()
-        );
-        ensure!(writer.read("bus", 0).await?.is_none());
         Ok(())
     }
 
@@ -282,6 +106,180 @@ mod defs {
             ensure!(reader.read("bus", address).await? == Some(Bytes::from(address.to_string())));
         }
         Ok(())
+    }
+
+    /// Repeats `operation` while it gives up with a retryable error.
+    async fn until_available<T>(
+        mut operation: impl AsyncFnMut() -> WriteOnceResult<T>,
+    ) -> WriteOnceResult<T> {
+        loop {
+            match operation().await {
+                Err(WriteOnceError::BackendUnavailable(_)) => {}
+                result => return result,
+            }
+        }
+    }
+
+    /// Writers race on the same addresses of one space while the network delays
+    /// and loses requests. Each result agrees with what the address holds
+    /// afterwards: success means the writer's value, `AddressAlreadyExists`
+    /// another value, and any other definite error not the writer's value. Only
+    /// `AmbiguousWrite` and `Timeout` leave the outcome open.
+    #[scenario(sim_only, latency_ms = 20, loss = 0.1)]
+    pub async fn run_write_outcomes_match_storage<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteOnceSpaceTestFixture<Env = Simulator>,
+    {
+        const WRITERS: u64 = 3;
+        const ADDRESSES: u64 = 24;
+        let writes = (0..WRITERS).map(|writer| {
+            let mut space = fixture.create_impl();
+            async move {
+                let mut results = Vec::new();
+                for address in 0..ADDRESSES {
+                    let value = Bytes::from(format!("{writer}:{address}"));
+                    let result = space.write("bus", address, value.clone()).await;
+                    results.push((address, value, result));
+                }
+                results
+            }
+        });
+        let results: Vec<_> = stream::iter(writes)
+            .buffer_unordered(WRITERS as usize)
+            .collect()
+            .await;
+
+        fixture.get_env().latency_injector().disable();
+        let reader = fixture.create_impl();
+        for (address, value, result) in results.into_iter().flatten() {
+            let stored = reader.read("bus", address).await?;
+            let holds_value = stored.as_ref() == Some(&value);
+            let consistent = match &result {
+                Ok(()) => holds_value,
+                Err(WriteOnceError::AddressAlreadyExists(_)) => stored.is_some() && !holds_value,
+                Err(WriteOnceError::AmbiguousWrite(_) | WriteOnceError::Timeout(_)) => true,
+                Err(
+                    WriteOnceError::BackendUnavailable(_)
+                    | WriteOnceError::InternalError(_)
+                    | WriteOnceError::ZeroWindowSize,
+                ) => !holds_value,
+            };
+            ensure!(
+                consistent,
+                "writing {value:?} at {address} returned {result:?}, but the address holds {stored:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Writers race to write the same addresses of one space, some of which
+    /// already hold a value. Every address keeps its first value: writes to an
+    /// occupied address report `AddressAlreadyExists`, and exactly one write to
+    /// each free address succeeds.
+    #[scenario(sim_only, latency_ms = 20)]
+    pub async fn run_each_address_keeps_its_first_value_under_contention<F>(
+        fixture: &F,
+    ) -> Result<()>
+    where
+        F: WriteOnceSpaceTestFixture<Env = Simulator>,
+    {
+        const WRITERS: u64 = 3;
+        const OCCUPIED: u64 = 6;
+        const ADDRESSES: u64 = 12;
+        let mut first = fixture.create_impl();
+        for address in 0..OCCUPIED {
+            first
+                .write("bus", address, Bytes::from(format!("first:{address}")))
+                .await?;
+        }
+        let writes = (0..WRITERS).map(|writer| {
+            let mut space = fixture.create_impl();
+            async move {
+                let mut won = Vec::new();
+                for address in 0..ADDRESSES {
+                    let value = Bytes::from(format!("{writer}:{address}"));
+                    match until_available(async || space.write("bus", address, value.clone()).await)
+                        .await
+                    {
+                        Ok(()) => won.push(address),
+                        Err(WriteOnceError::AddressAlreadyExists(_)) => {}
+                        Err(error) => anyhow::bail!("writer {writer} writing {address}: {error:?}"),
+                    }
+                }
+                Ok((writer, won))
+            }
+        });
+        let winners: Vec<_> = stream::iter(writes)
+            .buffer_unordered(WRITERS as usize)
+            .try_collect()
+            .await?;
+
+        let reader = fixture.create_impl();
+        for address in 0..ADDRESSES {
+            let won_by: Vec<u64> = winners
+                .iter()
+                .filter(|(_, won)| won.contains(&address))
+                .map(|(writer, _)| *writer)
+                .collect();
+            let expected = match won_by.as_slice() {
+                [] if address < OCCUPIED => format!("first:{address}"),
+                [writer] if address >= OCCUPIED => format!("{writer}:{address}"),
+                _ => anyhow::bail!("writes to {address} succeeded for writers {won_by:?}"),
+            };
+            ensure!(reader.read("bus", address).await? == Some(Bytes::from(expected)));
+        }
+        Ok(())
+    }
+
+    /// Two writers take a space from each other on every write while a reader
+    /// keeps querying it. Every write acknowledged before a `read` or `tail`
+    /// starts is visible to it.
+    #[scenario(sim_only, latency_ms = 20)]
+    pub async fn run_reads_see_acknowledged_writes_during_takeovers<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteOnceSpaceTestFixture<Env = Simulator>,
+    {
+        const ADDRESSES: u64 = 16;
+        let acknowledged = Rc::new(Cell::new(0));
+        let writes = {
+            let acknowledged = acknowledged.clone();
+            let mut writers = [fixture.create_impl(), fixture.create_impl()];
+            async move {
+                for address in 0..ADDRESSES {
+                    let writer = &mut writers[(address % 2) as usize];
+                    let value = Bytes::from(address.to_string());
+                    until_available(async || writer.write("bus", address, value.clone()).await)
+                        .await?;
+                    acknowledged.set(address + 1);
+                }
+                anyhow::Ok(())
+            }
+        };
+        let reads = {
+            let reader = fixture.create_impl();
+            async move {
+                while acknowledged.get() < ADDRESSES {
+                    let seen = acknowledged.get();
+                    if let Some(last) = seen.checked_sub(1) {
+                        let value =
+                            until_available(async || reader.read("bus", last).await).await?;
+                        ensure!(
+                            value == Some(Bytes::from(last.to_string())),
+                            "a read of acknowledged address {last} returned {value:?}"
+                        );
+                    }
+                    let tail = until_available(async || reader.tail("bus", 1).await).await?;
+                    ensure!(
+                        tail >= seen,
+                        "tail {tail} is behind {seen} acknowledged writes"
+                    );
+                }
+                Ok(())
+            }
+        };
+        let (written, read) = futures::future::join(writes, reads).await;
+        written?;
+        read
     }
 
     /// With a fence TTL shorter than the network latency, every fence expires

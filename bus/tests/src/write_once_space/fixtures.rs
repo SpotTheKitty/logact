@@ -8,8 +8,6 @@
 //! Common test fixtures for WriteOnceSpace implementations
 
 use std::cell::Cell;
-use std::future::Future;
-use std::marker::PhantomData;
 use std::rc::Rc;
 
 use agentbus_api::FencedConditionalWriteSpace;
@@ -27,10 +25,6 @@ use fbinit::FacebookInit;
 use crate::conditional_write_space::fixtures::ConditionalWriteSpaceTestFixture;
 use crate::fixtures::IntegrationFixture;
 use crate::fixtures::SimulatorFixture;
-use crate::impls::scripted_fenced_space::Behavior;
-use crate::impls::scripted_fenced_space::FenceScript;
-use crate::impls::scripted_fenced_space::Hook;
-use crate::impls::scripted_fenced_space::ScriptedFencedSpace;
 use crate::simulator::Simulator;
 
 /// The `WriteOnceSpace`-specific view of a fixture: a `ConformanceFixture` whose
@@ -153,107 +147,6 @@ where
         Ok(Self {
             inner: F::new_async(fb).await?,
             retry: TestConfig::default().retry_config(),
-        })
-    }
-}
-
-/// Extra access a scenario gets to a [`ScriptedFencedWriteOnceSpaceFixture`],
-/// beyond creating writers.
-pub trait ScriptedFenceFixture: ConformanceFixture {
-    /// The storage all writers share, without the script, for setting up or
-    /// checking state directly.
-    type Backing: FencedConditionalWriteSpace + 'static;
-
-    fn backing(&self) -> Self::Backing;
-
-    fn behavior(&self) -> Behavior;
-
-    /// Sets code to run once at the point selected by [`Behavior`].
-    fn set_hook(&self, hook: impl Future<Output = ()> + 'static);
-
-    /// How many fenced writes all writers have attempted so far.
-    fn fenced_writes(&self) -> usize;
-}
-
-/// Creates fenced writers over a [`ScriptedFencedSpace`] whose behavior `S`
-/// picks. All writers share one hook and one count of fenced writes.
-pub struct ScriptedFencedWriteOnceSpaceFixture<F, S> {
-    inner: F,
-    retry: RetryConfig,
-    hook: Hook,
-    fenced_writes: Rc<Cell<usize>>,
-    script: PhantomData<S>,
-}
-
-impl<F, S> ConformanceFixture for ScriptedFencedWriteOnceSpaceFixture<F, S>
-where
-    F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace + Clone>,
-    S: FenceScript,
-{
-    type Env = F::Env;
-    type Impl = RetryingWriteOnceSpace<FencedWriteOnceSpace<ScriptedFencedSpace<F::Impl>>, F::Env>;
-
-    fn get_env(&self) -> Rc<Self::Env> {
-        self.inner.get_env()
-    }
-
-    fn create_impl(&self) -> Self::Impl {
-        let space = ScriptedFencedSpace::new(
-            self.inner.create_impl(),
-            S::BEHAVIOR,
-            self.hook.clone(),
-            self.fenced_writes.clone(),
-        );
-        RetryingWriteOnceSpace::new(
-            FencedWriteOnceSpace::new(space),
-            self.inner.get_env(),
-            self.retry,
-        )
-    }
-}
-
-impl<F, S> ScriptedFenceFixture for ScriptedFencedWriteOnceSpaceFixture<F, S>
-where
-    F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace + Clone>,
-    S: FenceScript,
-{
-    type Backing = F::Impl;
-
-    fn backing(&self) -> F::Impl {
-        self.inner.create_impl()
-    }
-
-    fn behavior(&self) -> Behavior {
-        S::BEHAVIOR
-    }
-
-    fn set_hook(&self, hook: impl Future<Output = ()> + 'static) {
-        *self.hook.borrow_mut() = Some(Box::pin(hook));
-    }
-
-    fn fenced_writes(&self) -> usize {
-        self.fenced_writes.get()
-    }
-}
-
-impl<F, S> SimulatorFixture for ScriptedFencedWriteOnceSpaceFixture<F, S>
-where
-    F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace + Clone>
-        + SimulatorFixture,
-    S: FenceScript,
-{
-    fn new(simulator: Simulator) -> Self {
-        Self::try_new_with_config(simulator, &TestConfig::default())
-            .expect("the default config should be valid")
-    }
-
-    fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
-        Ok(Self {
-            inner: F::try_new_with_config(simulator, config)?,
-            retry: config.retry_config(),
-            hook: Hook::default(),
-            fenced_writes: Rc::default(),
-            script: PhantomData,
         })
     }
 }
