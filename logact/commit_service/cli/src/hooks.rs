@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum EventKind {
+pub enum EventKind {
     SessionStart,
     UserPromptSubmit,
     PreToolUse,
@@ -38,7 +38,7 @@ pub(crate) enum EventKind {
 impl EventKind {
     /// Bus event type for this hook, matching the `event` column the per-call
     /// success samples use. Logged on a fail-open error from a harness runner.
-    pub(crate) fn event_label(&self) -> &'static str {
+    pub fn event_label(&self) -> &'static str {
         match self {
             EventKind::SessionStart => "create_bus",
             EventKind::UserPromptSubmit => "agent_input",
@@ -91,7 +91,7 @@ struct HookInput {
 
 /// Parsed common input, before the harness adds its AgentBus identity prefix.
 #[derive(Debug)]
-pub(crate) struct PreparedHook {
+pub struct PreparedHook {
     user_name: String,
     session_id: String,
     subagent_id: Option<String>,
@@ -99,10 +99,14 @@ pub(crate) struct PreparedHook {
 }
 
 impl PreparedHook {
-    pub(crate) fn into_dispatch(
-        self,
-        agent_id_prefix: &str,
-    ) -> Result<DispatchInput, PrepareError> {
+    /// Route this envelope to a parent-qualified child bus without changing its payload.
+    pub fn for_subagent(mut self, parent: &str, child: &str) -> Self {
+        self.session_id = parent.to_owned();
+        self.subagent_id = Some(child.to_owned());
+        self
+    }
+
+    pub fn into_dispatch(self, agent_id_prefix: &str) -> Result<DispatchInput, PrepareError> {
         let agent_id = AgentBusId::try_new(
             agent_id_prefix,
             &self.user_name,
@@ -127,14 +131,14 @@ pub fn agent_id_prefix(agent_platform: Option<&str>) -> &str {
 }
 
 /// Harness-neutral input to the AgentBus RPC dispatch.
-pub(crate) struct DispatchInput {
+pub struct DispatchInput {
     pub(crate) agent_id: String,
     pub(crate) body: String,
 }
 
 /// Harness-neutral result. Callers decide whether and how to write it.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum DispatchOutcome {
+pub enum DispatchOutcome {
     Recorded,
     Intention { approved: bool, reason: String },
 }
@@ -143,7 +147,7 @@ pub(crate) enum DispatchOutcome {
 const STDIN_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Parse a hook payload with a caller-specified attribution identity.
-pub(crate) fn prepare_body(user_name: &str, body: String) -> Result<PreparedHook, PrepareError> {
+pub fn prepare_body(user_name: &str, body: String) -> Result<PreparedHook, PrepareError> {
     let input: HookInput = serde_json::from_str(&body).map_err(|error| {
         PrepareError::Input(anyhow::Error::new(error).context("invalid stdin JSON"))
     })?;
@@ -156,7 +160,7 @@ pub(crate) fn prepare_body(user_name: &str, body: String) -> Result<PreparedHook
 }
 
 /// Dispatch the hook and return only the harness-neutral RPC outcome.
-pub(crate) async fn dispatch<C: CommitSvc + ?Sized>(
+pub async fn dispatch<C: CommitSvc + ?Sized>(
     commit_client: &C,
     event: EventKind,
     input: DispatchInput,
@@ -557,6 +561,28 @@ mod tests {
             input.agent_id,
             "codex.alice.parent-session.agent.child-agent"
         );
+        assert_eq!(input.body, body);
+    }
+
+    #[test]
+    fn parent_qualified_routing_preserves_the_observer_body() {
+        let body = r#"{"session_id":"parent-session","hook_event_name":"subagent_started","child_session_id":"child-session"}"#;
+        let input = prepare_body("alice", body.to_owned())
+            .unwrap()
+            .for_subagent("parent-session", "child-session")
+            .into_dispatch("metamate")
+            .unwrap();
+
+        let child_tool = prepare_body("alice", r#"{"session_id":"child-session"}"#.to_owned())
+            .unwrap()
+            .for_subagent("parent-session", "child-session")
+            .into_dispatch("metamate")
+            .unwrap();
+        assert_eq!(
+            input.agent_id,
+            "metamate.alice.parent-session.agent.child-session"
+        );
+        assert_eq!(input.agent_id, child_tool.agent_id);
         assert_eq!(input.body, body);
     }
 
