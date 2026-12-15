@@ -517,34 +517,48 @@ mod defs {
         let mut client = fixture.create_impl();
 
         let tail = client.tail(DEFAULT_SPACE).await?;
-        assert_eq!(tail, 0, "empty space should have tail 0");
+        assert_eq!(tail.contiguous_tail, 0, "empty space should have tail 0");
+        assert!(tail.written_after_tail.is_empty());
 
         let version = client
             .write(DEFAULT_SPACE, 0, None, Bytes::from("a"))
             .await?
             .expect("first write should succeed");
         let tail = client.tail(DEFAULT_SPACE).await?;
-        assert_eq!(tail, 1, "after writing addr 0, tail should be 1");
+        assert_eq!(
+            tail.contiguous_tail, 1,
+            "after writing addr 0, tail should be 1"
+        );
 
         client
             .write(DEFAULT_SPACE, 1, None, Bytes::from("b"))
             .await?;
         let tail = client.tail(DEFAULT_SPACE).await?;
-        assert_eq!(tail, 2, "after writing addrs 0 and 1, tail should be 2");
+        assert_eq!(
+            tail.contiguous_tail, 2,
+            "after writing addrs 0 and 1, tail should be 2"
+        );
 
         client
             .write(DEFAULT_SPACE, 0, Some(version), Bytes::from("a2"))
             .await?
             .expect("overwrite should succeed");
         let tail = client.tail(DEFAULT_SPACE).await?;
-        assert_eq!(tail, 2, "overwriting existing addr should not change tail");
+        assert_eq!(
+            tail.contiguous_tail, 2,
+            "overwriting existing addr should not change tail"
+        );
 
         // Skip addr 2, write addr 3 — tail stops at first gap
         client
             .write(DEFAULT_SPACE, 3, None, Bytes::from("d"))
             .await?;
         let tail = client.tail(DEFAULT_SPACE).await?;
-        assert_eq!(tail, 2, "tail should stop at first gap (addr 2)");
+        assert_eq!(
+            tail.contiguous_tail, 2,
+            "tail should stop at first gap (addr 2)"
+        );
+        assert_eq!(tail.written_after_tail, [3].into());
 
         Ok(())
     }
@@ -573,8 +587,16 @@ mod defs {
 
         let contiguous_tail = written.iter().position(|&w| !w).unwrap_or(written.len()) as u64;
 
+        let written_after_tail = written
+            .into_iter()
+            .enumerate()
+            .skip(contiguous_tail as usize)
+            .filter_map(|(address, is_written)| is_written.then_some(address as u64))
+            .collect();
+
         let tail = client.tail(DEFAULT_SPACE).await?;
-        assert_eq!(tail, contiguous_tail);
+        assert_eq!(tail.contiguous_tail, contiguous_tail);
+        assert_eq!(tail.written_after_tail, written_after_tail);
 
         Ok(())
     }
@@ -637,7 +659,7 @@ mod defs {
         assert_eq!(client.read_fence(DEFAULT_SPACE).await?, Some(fence.clone()));
         assert_eq!(client.read(DEFAULT_SPACE, 0).await?, None);
         assert_eq!(
-            client.tail(DEFAULT_SPACE).await?,
+            client.tail(DEFAULT_SPACE).await?.contiguous_tail,
             0,
             "the fence slot must not count as an address"
         );
@@ -653,7 +675,7 @@ mod defs {
             .write(DEFAULT_SPACE, 1, None, Bytes::from("plain"))
             .await?
             .expect("plain writes share the space");
-        assert_eq!(client.tail(DEFAULT_SPACE).await?, 2);
+        assert_eq!(client.tail(DEFAULT_SPACE).await?.contiguous_tail, 2);
         for (address, value) in [(0, "data"), (1, "plain")] {
             assert_eq!(
                 client

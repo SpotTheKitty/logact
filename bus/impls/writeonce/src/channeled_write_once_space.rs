@@ -12,6 +12,7 @@
 
 use std::num::NonZeroU64;
 
+use agentbus_api::Tail;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -39,7 +40,7 @@ enum Message {
     },
     Tail {
         space_id: String,
-        response_tx: oneshot::Sender<WriteOnceResult<u64>>,
+        response_tx: oneshot::Sender<WriteOnceResult<Tail>>,
     },
 }
 
@@ -114,7 +115,7 @@ impl ChanneledWriteOnceSpace {
     }
 
     /// Helper for tail calls.
-    async fn call_tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn call_tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         let (response_tx, response_rx) = oneshot::channel();
 
         self.tx
@@ -137,7 +138,7 @@ impl WriteOnceSpace for ChanneledWriteOnceSpace {
         self.window_size
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         self.call_tail(space_id).await
     }
 

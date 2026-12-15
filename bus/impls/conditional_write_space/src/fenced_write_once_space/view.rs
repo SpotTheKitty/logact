@@ -11,6 +11,7 @@ use agentbus_api::ConditionalWriteError;
 use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
+use agentbus_api::Tail;
 use agentbus_api::WriteCache;
 use agentbus_api::WriteCacheError;
 use agentbus_api::WriteCacheId;
@@ -175,7 +176,7 @@ impl<C: FencedConditionalWriteSpace, W: WriteCache> View<C, W> {
         .await
     }
 
-    pub(super) async fn tail(&self) -> WriteOnceResult<ViewOutcome<u64>> {
+    pub(super) async fn tail(&self) -> WriteOnceResult<ViewOutcome<Tail>> {
         self.query(async |backing_cws| backing_cws.tail(&self.space_id).await.map_err(map_error))
             .await
     }

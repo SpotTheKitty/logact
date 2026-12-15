@@ -17,6 +17,8 @@ use std::num::NonZeroU64;
 use bytes::Bytes;
 use thiserror::Error;
 
+use crate::Tail;
+
 #[derive(Error, Debug)]
 pub enum ConditionalWriteError {
     #[error("transaction conflict")]
@@ -72,11 +74,12 @@ pub trait ConditionalWriteSpace {
     /// this bound.
     fn window_size(&self) -> NonZeroU64;
 
-    /// Return the contiguous tail, as in [`WriteOnceSpace::tail`](crate::WriteOnceSpace::tail).
+    /// Returns the contiguous tail and the written addresses beyond it, as
+    /// described by [`WriteOnceSpace::tail`](crate::WriteOnceSpace::tail).
     fn tail(
         &self,
         space_id: &str,
-    ) -> impl std::future::Future<Output = ConditionalWriteResult<u64>>;
+    ) -> impl std::future::Future<Output = ConditionalWriteResult<Tail>>;
 }
 
 /// Opaque version token for a space's fence slot.

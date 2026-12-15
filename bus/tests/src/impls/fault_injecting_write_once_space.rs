@@ -12,6 +12,7 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::time::Duration;
 
+use agentbus_api::Tail;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -54,7 +55,7 @@ impl<W: WriteOnceSpace> WriteOnceSpace for AmbiguousOnceWriteOnceSpace<W> {
         self.inner.window_size()
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         self.inner.tail(space_id).await
     }
 
@@ -134,7 +135,7 @@ impl<W: WriteOnceSpace + Clone + 'static, LatencyMs: Distribution<u64> + Clone +
         self.inner.window_size()
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         let ms = self.env.with_rng(|rng| self.read_latency_ms.sample(rng));
         self.env.sleep(Duration::from_millis(ms)).await;
 
@@ -206,7 +207,7 @@ mod tests {
             self.inner.window_size()
         }
 
-        async fn tail(&self, space_id: &str) -> ConditionalWriteResult<u64> {
+        async fn tail(&self, space_id: &str) -> ConditionalWriteResult<Tail> {
             self.inner.tail(space_id).await
         }
 

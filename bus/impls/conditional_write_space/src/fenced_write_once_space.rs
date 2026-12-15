@@ -14,6 +14,7 @@ use agentbus_api::ConditionalWriteError;
 use agentbus_api::Environment;
 use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
+use agentbus_api::Tail;
 use agentbus_api::WriteCache;
 use agentbus_api::WriteFence;
 use agentbus_api::WriteOnceError;
@@ -273,7 +274,7 @@ where
         self.backing_cws.window_size()
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         self.with_view(space_id, async |view| view.tail().await)
             .await
     }

@@ -213,7 +213,8 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
                     let new_position = space
                         .tail(&prefixed_space_id(&bus_id))
                         .await
-                        .map_err(tail_error_to_bus)?;
+                        .map_err(tail_error_to_bus)?
+                        .contiguous_tail;
                     debug!(
                         "WriteOnceAgentBus: position {} taken, retrying at {}",
                         position, new_position
@@ -270,7 +271,8 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
         let end_position = space
             .tail(&prefixed_space_id(&bus_id))
             .await
-            .map_err(tail_error_to_bus)?;
+            .map_err(tail_error_to_bus)?
+            .contiguous_tail;
 
         if end_position == 0 {
             return Ok(PollResponse {
@@ -381,7 +383,8 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
         let tail_position = space
             .tail(&prefixed_space_id(bus_id))
             .await
-            .map_err(tail_error_to_bus)?;
+            .map_err(tail_error_to_bus)?
+            .contiguous_tail;
         let sequencer = self.state.borrow_mut().sequencers.peek(bus_id).cloned();
         if let Some(sequencer) = sequencer {
             sequencer.advance(tail_position);
@@ -406,7 +409,8 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
         let tail = space
             .tail(&prefixed_space_id(bus_id))
             .await
-            .map_err(tail_error_to_bus)?;
+            .map_err(tail_error_to_bus)?
+            .contiguous_tail;
         let environment = self.state.borrow().environment.clone();
         Ok(self
             .state
@@ -635,6 +639,7 @@ mod tests {
 
     use agentbus_api::AgentBus;
     use agentbus_api::RealEnvironment;
+    use agentbus_api::Tail;
     use agentbus_api::WriteOnceResult;
 
     use super::*;
@@ -669,7 +674,7 @@ mod tests {
             self.inner.window_size()
         }
 
-        async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+        async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
             self.inner.tail(space_id).await
         }
 
@@ -736,7 +741,7 @@ mod tests {
             self.inner.window_size()
         }
 
-        async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+        async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
             self.inner.tail(space_id).await
         }
 

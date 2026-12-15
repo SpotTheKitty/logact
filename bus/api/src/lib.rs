@@ -97,6 +97,7 @@ pub use write_cache::WriteCache;
 pub use write_cache::WriteCacheError;
 pub use write_cache::WriteCacheId;
 pub use write_cache::WriteCacheResult;
+pub use write_once_space::Tail;
 pub use write_once_space::WriteOnceError;
 pub use write_once_space::WriteOnceResult;
 pub use write_once_space::WriteOnceSpace;

@@ -15,6 +15,7 @@ use agentbus_api::Environment;
 use agentbus_api::RetryConfig;
 use agentbus_api::RetryDecision;
 use agentbus_api::RetryFailure;
+use agentbus_api::Tail;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -73,7 +74,7 @@ impl<W: WriteOnceSpace + Clone, E: Environment> WriteOnceSpace for RetryingWrite
         self.inner.window_size()
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         retry(
             &*self.environment,
             self.config,

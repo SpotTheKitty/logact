@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use agentbus_api::Environment;
 use agentbus_api::FencedConditionalWriteSpace;
+use agentbus_api::Tail;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
 use agentbus_write_cache::InMemoryWriteCache;
@@ -69,7 +70,7 @@ impl<C: FencedConditionalWriteSpace + Clone + 'static, E: Environment> WriteOnce
         }
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         match self {
             Self::Plain(space) => space.tail(space_id).await,
             Self::Fenced(space) => space.tail(space_id).await,

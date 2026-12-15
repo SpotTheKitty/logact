@@ -10,6 +10,7 @@
 //! Defines a trait for an address space where each address can only be written once.
 //! Subsequent writes to the same address return an error.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
 use bytes::Bytes;
@@ -35,6 +36,35 @@ pub enum WriteOnceError {
 
 /// Result type alias for write-once operations
 pub type WriteOnceResult<T> = std::result::Result<T, WriteOnceError>;
+
+/// The contiguous tail and the written addresses beyond it.
+///
+/// # Example
+///
+/// The brackets mark a four-slot tail window.
+///
+/// ```text
+/// address   0 1 2 3 4 5   6 7 8 9   10 11
+/// data      x x x x x x [ - x - x ]  -  -
+///                         ^
+///                         contiguous_tail = 6
+///
+/// written_after_tail = {7, 9}
+///
+/// x = written
+/// - = unwritten
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tail {
+    /// The first unwritten address in or immediately after the tail window.
+    /// Zero when the space is empty.
+    pub contiguous_tail: u64,
+
+    /// All written addresses observed after `contiguous_tail`.
+    /// Each lies in `[t + 1, t + (w - 1)]`, with `t = contiguous_tail`
+    /// and `w = window_size()`.
+    pub written_after_tail: BTreeSet<u64>,
+}
 
 /// A write-once address space where each address can only be written to once.
 ///
@@ -73,7 +103,10 @@ pub trait WriteOnceSpace {
     /// this bound.
     fn window_size(&self) -> NonZeroU64;
 
-    /// Returns the contiguous tail: the first unwritten address before which all
+    /// Returns the contiguous tail and the written addresses beyond it.
+    /// See [`Tail`] for an example.
+    ///
+    /// The contiguous tail is the first unwritten address before which all
     /// addresses are written. The implementation can limit its scan to the
     /// last [`Self::window_size`] addresses.
     ///
@@ -85,5 +118,33 @@ pub trait WriteOnceSpace {
     /// This is not strongly consistent / linearizable; it only has to correspond
     /// to an unordered, non-atomic scan of the space that occurs within the
     /// linearization span.
-    fn tail(&self, space_id: &str) -> impl std::future::Future<Output = WriteOnceResult<u64>>;
+    fn tail(&self, space_id: &str) -> impl std::future::Future<Output = WriteOnceResult<Tail>>;
+}
+
+impl Tail {
+    /// Compute the tail from the written addresses in the window ending at
+    /// the highest written address.
+    pub fn from_written_addresses(
+        mut written: BTreeSet<u64>,
+        window_size: NonZeroU64,
+    ) -> anyhow::Result<Self> {
+        let Some(&highest_written) = written.last() else {
+            return Ok(Self::default());
+        };
+        let window_start = highest_written.saturating_sub(window_size.get() - 1);
+        let mut contiguous_tail = window_start;
+        for &address in written.range(window_start..) {
+            if address != contiguous_tail {
+                break;
+            }
+            contiguous_tail = address
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("contiguous tail exceeds u64::MAX"))?;
+        }
+        written.retain(|address| *address > contiguous_tail);
+        Ok(Self {
+            contiguous_tail,
+            written_after_tail: written,
+        })
+    }
 }

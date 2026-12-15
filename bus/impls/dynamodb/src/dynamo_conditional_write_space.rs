@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
 use agentbus_api::ConditionalWriteError;
@@ -13,6 +14,7 @@ use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
+use agentbus_api::Tail;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
 use agentbus_api::WriteFence;
@@ -98,10 +100,10 @@ impl ConditionalWriteSpace for DynamoConditionalWriteSpace {
         self.window_size
     }
 
-    async fn tail(&self, space_id: &str) -> ConditionalWriteResult<u64> {
+    async fn tail(&self, space_id: &str) -> ConditionalWriteResult<Tail> {
         let window_size = self.window_size.get();
 
-        let result = self
+        let query = self
             .client
             .query()
             .table_name(&self.table_name)
@@ -112,34 +114,37 @@ impl ConditionalWriteSpace for DynamoConditionalWriteSpace {
             .expression_attribute_values(":first", AttributeValue::N("0".to_owned()))
             .projection_expression(ADDRESS_COLUMN)
             .scan_index_forward(false)
-            .consistent_read(true)
-            .limit(i32::try_from(window_size).unwrap_or(i32::MAX))
-            .send()
-            .await
-            .map_err(|e| {
-                ConditionalWriteError::BackendUnavailable(e.into_service_error().into())
-            })?;
+            .consistent_read(true);
 
-        let written: std::collections::HashSet<u64> = result
-            .items()
-            .iter()
-            .filter_map(|item| {
+        let mut start_key = None;
+        let mut written = BTreeSet::new();
+        // DynamoDB can end a page at its size limit before reaching the row limit.
+        while (written.len() as u64) < window_size {
+            let remaining = window_size - written.len() as u64;
+            let result = query
+                .clone()
+                .limit(i32::try_from(remaining).unwrap_or(i32::MAX))
+                .set_exclusive_start_key(start_key)
+                .send()
+                .await
+                .map_err(|e| {
+                    ConditionalWriteError::BackendUnavailable(e.into_service_error().into())
+                })?;
+
+            written.extend(result.items().iter().filter_map(|item| {
                 item.get(ADDRESS_COLUMN).and_then(|v| match v {
-                    AttributeValue::N(n) => n.parse().ok(),
+                    AttributeValue::N(n) => n.parse::<u64>().ok(),
                     _ => None,
                 })
-            })
-            .collect();
+            }));
+            start_key = result.last_evaluated_key.filter(|key| !key.is_empty());
+            if start_key.is_none() {
+                break;
+            }
+        }
 
-        let Some(&max_addr) = written.iter().max() else {
-            return Ok(0);
-        };
-        let end = max_addr + 1;
-
-        let window_start = end.saturating_sub(window_size);
-        Ok((window_start..end)
-            .find(|addr| !written.contains(addr))
-            .unwrap_or(end))
+        Tail::from_written_addresses(written, self.window_size)
+            .map_err(ConditionalWriteError::InternalError)
     }
 
     async fn write(

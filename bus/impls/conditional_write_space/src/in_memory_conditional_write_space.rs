@@ -11,12 +11,14 @@ use std::num::NonZeroU64;
 use std::rc::Rc;
 use std::time::Duration;
 
+use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::Environment;
 use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
+use agentbus_api::Tail;
 use agentbus_api::TtlCheck;
 use agentbus_api::UnsafeWallTime;
 use agentbus_api::Version;
@@ -121,28 +123,26 @@ impl ConditionalWriteSpace for InMemoryConditionalWriteSpace {
         self.window_size
     }
 
-    async fn tail(&self, space_id: &str) -> ConditionalWriteResult<u64> {
-        let window_size = self.window_size.get();
-
+    async fn tail(&self, space_id: &str) -> ConditionalWriteResult<Tail> {
         let check = self.check();
         let state = self.state.borrow();
         let Some(space) = state.get(space_id) else {
-            return Ok(0);
+            return Ok(Tail::default());
         };
         let is_live = |address: &u64| space.get(address).is_some_and(|entry| entry.is_live(check));
 
-        let Some(max_addr) = space.keys().copied().filter(is_live).max() else {
-            return Ok(0);
+        let Some(highest_written) = space.keys().copied().filter(is_live).max() else {
+            return Ok(Tail::default());
         };
-        let end = max_addr + 1;
-
-        let window_start = end.saturating_sub(window_size);
-        for addr in window_start..end {
-            if !is_live(&addr) {
-                return Ok(addr);
-            }
-        }
-        Ok(end)
+        let window_start = highest_written.saturating_sub(self.window_size.get() - 1);
+        let written = space
+            .keys()
+            .copied()
+            .filter(|address| *address >= window_start)
+            .filter(is_live)
+            .collect();
+        Tail::from_written_addresses(written, self.window_size)
+            .map_err(ConditionalWriteError::InternalError)
     }
 
     async fn write(

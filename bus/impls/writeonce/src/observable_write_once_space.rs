@@ -17,6 +17,7 @@ use agentbus_api::Clock;
 use agentbus_api::Environment;
 use agentbus_api::LogRow;
 use agentbus_api::MonotonicInstant;
+use agentbus_api::Tail;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -104,11 +105,11 @@ fn write_once_error_code(err: &WriteOnceError) -> &'static str {
     }
 }
 
-fn add_tail_result(row: LogRow, result: &WriteOnceResult<u64>) -> LogRow {
+fn add_tail_result(row: LogRow, result: &WriteOnceResult<Tail>) -> LogRow {
     match result {
         Ok(tail_position) => row
             .add_i64_field("success", 1)
-            .add_i64_field("tail_position", *tail_position as i64),
+            .add_i64_field("tail_position", tail_position.contiguous_tail as i64),
         Err(err) => row
             .add_i64_field("success", 0)
             .error_code(write_once_error_code(err))
@@ -131,7 +132,7 @@ impl<W: WriteOnceSpace, E: Environment> WriteOnceSpace for ObservableWriteOnceSp
         self.inner.window_size()
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         let logger = self.logger.clone();
         self.metrics
             .record_counter(&self.metric_key("tail", "num_calls"), 1, NO_TAGS);
@@ -306,7 +307,7 @@ mod tests {
                     );
                     assert_eq!(space.read("space", 1).await.unwrap(), None);
                 }
-                assert_eq!(space.tail("space").await.unwrap(), 1);
+                assert_eq!(space.tail("space").await.unwrap().contiguous_tail, 1);
                 assert!(matches!(
                     space.write("space", 0, Bytes::from_static(b"other")).await,
                     Err(WriteOnceError::AddressAlreadyExists(0))
@@ -431,7 +432,7 @@ mod tests {
             assert_eq!(metrics.counter("read.write_once_space.num_calls"), 2);
             assert_eq!(metrics.counter("read.write_once_space.num_misses"), 1);
 
-            assert_eq!(space.tail("space").await.unwrap(), 1);
+            assert_eq!(space.tail("space").await.unwrap().contiguous_tail, 1);
             assert_eq!(metrics.counter("tail.write_once_space.num_calls"), 1);
             assert_eq!(
                 metrics.histogram("tail.write_once_space.latency_us").len(),

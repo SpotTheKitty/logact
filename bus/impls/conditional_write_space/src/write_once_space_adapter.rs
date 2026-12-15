@@ -9,6 +9,7 @@ use std::num::NonZeroU64;
 
 use agentbus_api::ConditionalWriteError;
 use agentbus_api::ConditionalWriteSpace;
+use agentbus_api::Tail;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
@@ -57,7 +58,7 @@ impl<C: ConditionalWriteSpace> WriteOnceSpace for WriteOnceSpaceAdapter<C> {
         self.inner.window_size()
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         self.inner
             .tail(space_id)
             .await
@@ -110,7 +111,7 @@ mod tests {
             self.inner.window_size()
         }
 
-        async fn tail(&self, space_id: &str) -> ConditionalWriteResult<u64> {
+        async fn tail(&self, space_id: &str) -> ConditionalWriteResult<Tail> {
             self.inner.tail(space_id).await
         }
 

@@ -266,7 +266,9 @@ mod defs {
                             "a read of acknowledged address {last} returned {value:?}"
                         );
                     }
-                    let tail = until_available(async || reader.tail("bus").await).await?;
+                    let tail = until_available(async || reader.tail("bus").await)
+                        .await?
+                        .contiguous_tail;
                     ensure!(
                         tail >= seen,
                         "tail {tail} is behind {seen} acknowledged writes"

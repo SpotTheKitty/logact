@@ -67,19 +67,23 @@ mod defs {
         let reader = fixture.create_impl();
         let mut writer = fixture.create_impl();
 
-        assert_eq!(reader.tail(DEFAULT_SPACE).await?, 0);
+        let tail = reader.tail(DEFAULT_SPACE).await?;
+        assert_eq!(tail.contiguous_tail, 0);
+        assert!(tail.written_after_tail.is_empty());
 
         write_to_win(&mut writer, DEFAULT_SPACE, 0, "a").await?;
-        assert_eq!(reader.tail(DEFAULT_SPACE).await?, 1);
+        assert_eq!(reader.tail(DEFAULT_SPACE).await?.contiguous_tail, 1);
 
         write_to_win(&mut writer, DEFAULT_SPACE, 1, "b").await?;
-        assert_eq!(reader.tail(DEFAULT_SPACE).await?, 2);
+        assert_eq!(reader.tail(DEFAULT_SPACE).await?.contiguous_tail, 2);
 
         assert_lost(writer.write(DEFAULT_SPACE, 0, Bytes::from("a2")).await, 0);
-        assert_eq!(reader.tail(DEFAULT_SPACE).await?, 2);
+        assert_eq!(reader.tail(DEFAULT_SPACE).await?.contiguous_tail, 2);
 
         write_to_win(&mut writer, DEFAULT_SPACE, 3, "d").await?;
-        assert_eq!(reader.tail(DEFAULT_SPACE).await?, 2);
+        let tail = reader.tail(DEFAULT_SPACE).await?;
+        assert_eq!(tail.contiguous_tail, 2);
+        assert_eq!(tail.written_after_tail, [3].into());
 
         Ok(())
     }
@@ -103,7 +107,16 @@ mod defs {
 
         let contiguous_tail = written.iter().position(|&w| !w).unwrap_or(written.len()) as u64;
 
-        assert_eq!(reader.tail(DEFAULT_SPACE).await?, contiguous_tail);
+        let written_after_tail = written
+            .into_iter()
+            .enumerate()
+            .skip(contiguous_tail as usize)
+            .filter_map(|(address, is_written)| is_written.then_some(address as u64))
+            .collect();
+
+        let tail = reader.tail(DEFAULT_SPACE).await?;
+        assert_eq!(tail.contiguous_tail, contiguous_tail);
+        assert_eq!(tail.written_after_tail, written_after_tail);
         Ok(())
     }
 
@@ -231,7 +244,7 @@ mod defs {
                 "address {address}"
             );
         }
-        assert_eq!(space.tail(DEFAULT_SPACE).await?, tail);
+        assert_eq!(space.tail(DEFAULT_SPACE).await?.contiguous_tail, tail);
         Ok(())
     }
 

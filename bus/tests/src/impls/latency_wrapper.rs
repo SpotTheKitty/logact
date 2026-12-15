@@ -22,6 +22,7 @@ use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
 use agentbus_api::RequestContext;
 use agentbus_api::RequestGate;
+use agentbus_api::Tail;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
 use agentbus_api::WriteFence;
@@ -121,7 +122,7 @@ impl<T: WriteOnceSpace + Clone + 'static> WriteOnceSpace for LatencyWrapper<T> {
         self.inner.window_size()
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         let space_id = space_id.to_owned();
         self.call(async move |space| space.tail(&space_id).await)
             .await
@@ -148,7 +149,7 @@ impl<T: ConditionalWriteSpace + Clone + 'static> ConditionalWriteSpace for Laten
         self.inner.window_size()
     }
 
-    async fn tail(&self, space_id: &str) -> ConditionalWriteResult<u64> {
+    async fn tail(&self, space_id: &str) -> ConditionalWriteResult<Tail> {
         let space_id = space_id.to_owned();
         self.call(async move |space| space.tail(&space_id).await)
             .await

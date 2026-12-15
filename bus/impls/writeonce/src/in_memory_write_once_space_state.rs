@@ -6,7 +6,9 @@
  */
 
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 
+use agentbus_api::Tail;
 use agentbus_api::TtlCheck;
 use agentbus_api::UnsafeWallTime;
 use agentbus_api::WriteOnceError;
@@ -72,23 +74,27 @@ impl InMemoryWriteOnceSpaceState {
             .map(|entry| entry.value.clone())
     }
 
-    pub fn tail(&self, space_id: &str, window_size: u64, check: Option<TtlCheck>) -> u64 {
+    pub fn tail(
+        &self,
+        space_id: &str,
+        window_size: NonZeroU64,
+        check: Option<TtlCheck>,
+    ) -> WriteOnceResult<Tail> {
         let Some(space) = self.spaces.get(space_id) else {
-            return 0;
+            return Ok(Tail::default());
         };
         let is_live = |address: &u64| space.get(address).is_some_and(|entry| entry.is_live(check));
 
-        let Some(max_addr) = space.keys().copied().filter(is_live).max() else {
-            return 0;
+        let Some(highest_written) = space.keys().copied().filter(is_live).max() else {
+            return Ok(Tail::default());
         };
-        let end = max_addr + 1;
-
-        let window_start = end.saturating_sub(window_size);
-        for addr in window_start..end {
-            if !is_live(&addr) {
-                return addr;
-            }
-        }
-        end
+        let window_start = highest_written.saturating_sub(window_size.get() - 1);
+        let written = space
+            .keys()
+            .copied()
+            .filter(|address| *address >= window_start)
+            .filter(is_live)
+            .collect();
+        Tail::from_written_addresses(written, window_size).map_err(WriteOnceError::InternalError)
     }
 }

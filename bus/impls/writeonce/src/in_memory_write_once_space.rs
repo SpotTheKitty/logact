@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use agentbus_api::Environment;
+use agentbus_api::Tail;
 use agentbus_api::TtlCheck;
 use agentbus_api::WallClockTtl;
 use agentbus_api::WriteOnceResult;
@@ -62,13 +63,10 @@ impl WriteOnceSpace for InMemoryWriteOnceSpace {
         self.window_size
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
-        let window_size = self.window_size.get();
-
-        Ok(self
-            .state
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
+        self.state
             .borrow()
-            .tail(space_id, window_size, self.check()))
+            .tail(space_id, self.window_size, self.check())
     }
 
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {

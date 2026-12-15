@@ -13,6 +13,7 @@ use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedWriteOutcome;
+use agentbus_api::Tail;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
 use agentbus_api::WriteFence;
@@ -114,7 +115,7 @@ impl ConditionalWriteSpace for SqliteConditionalWriteSpace {
         self.window_size
     }
 
-    async fn tail(&self, space_id: &str) -> ConditionalWriteResult<u64> {
+    async fn tail(&self, space_id: &str) -> ConditionalWriteResult<Tail> {
         let window_size = self.window_size.get();
 
         let addrs: Vec<u64> = self
@@ -131,16 +132,8 @@ impl ConditionalWriteSpace for SqliteConditionalWriteSpace {
             .await
             .map_err(ConditionalWriteError::BackendUnavailable)?;
 
-        let Some(&max_addr) = addrs.first() else {
-            return Ok(0);
-        };
-        let end = max_addr + 1;
-
-        let written: std::collections::HashSet<u64> = addrs.into_iter().collect();
-        let window_start = end.saturating_sub(window_size);
-        Ok((window_start..end)
-            .find(|addr| !written.contains(addr))
-            .unwrap_or(end))
+        Tail::from_written_addresses(addrs.into_iter().collect(), self.window_size)
+            .map_err(ConditionalWriteError::InternalError)
     }
 
     async fn write(

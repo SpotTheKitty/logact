@@ -14,6 +14,7 @@ use std::time::Duration;
 use agentbus_api::Clock;
 use agentbus_api::Environment;
 use agentbus_api::MonotonicInstant;
+use agentbus_api::Tail;
 use agentbus_api::WriteOnceResult;
 use agentbus_api::WriteOnceSpace;
 use bytes::Bytes;
@@ -175,7 +176,7 @@ impl<W: WriteOnceSpace> WriteOnceSpace for CachingWriteOnceSpace<W> {
         self.inner.window_size()
     }
 
-    async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+    async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
         self.inner.tail(space_id).await
     }
 
@@ -254,7 +255,7 @@ mod tests {
             self.inner.window_size()
         }
 
-        async fn tail(&self, space_id: &str) -> WriteOnceResult<u64> {
+        async fn tail(&self, space_id: &str) -> WriteOnceResult<Tail> {
             self.tails.set(self.tails.get() + 1);
             self.inner.tail(space_id).await
         }
@@ -426,7 +427,7 @@ mod tests {
                 "separately constructed wrappers have separate caches"
             );
 
-            assert_eq!(space.tail("a").await.unwrap(), 0);
+            assert_eq!(space.tail("a").await.unwrap().contiguous_tail, 0);
             assert_eq!(backing.tails.get(), 1, "tail discovery is delegated");
         });
     }
