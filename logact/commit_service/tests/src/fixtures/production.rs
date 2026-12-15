@@ -94,6 +94,7 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
         let FeatureFlags {
             enable_commit_buffering: buffering,
             enable_fenced_write_once_space: _,
+            enable_zippydb_metadata_keys_without_ttl: _,
         } = env.feature_flags();
         let bus = self.bus_fixture.create_impl();
         let storage = self.storage.clone();

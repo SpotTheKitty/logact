@@ -14,6 +14,9 @@ pub struct FeatureFlags {
     pub enable_commit_buffering: bool,
     /// Write write-once buses through `FencedWriteOnceSpace`.
     pub enable_fenced_write_once_space: bool,
+    /// Retain ZippyDB metadata keys without a TTL. Enable only after the
+    /// use case permits non-expiring metadata writes.
+    pub enable_zippydb_metadata_keys_without_ttl: bool,
 }
 
 impl Default for FeatureFlags {
@@ -21,6 +24,7 @@ impl Default for FeatureFlags {
         Self {
             enable_commit_buffering: true,
             enable_fenced_write_once_space: false,
+            enable_zippydb_metadata_keys_without_ttl: false,
         }
     }
 }

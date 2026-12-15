@@ -91,6 +91,7 @@ pub struct FenceVersion(pub Version);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriteFence {
     pub version: FenceVersion,
+    /// Metadata for coordinating writers; must not contain application payloads.
     pub value: Bytes,
 }
 
@@ -115,10 +116,9 @@ pub enum FencedWriteOutcome {
 /// so fenced writers share spaces with plain readers and writers.
 ///
 /// A slot's versions never repeat, even after storage expires the slot, so a
-/// version identifies one write of the fence. Where storage expires entries,
-/// the slot expires like any other entry, a TTL after the fence was written,
-/// even while writers are using it. Fenced writes after that are rejected
-/// until a writer writes the fence again.
+/// version identifies one write of the fence. A backend may retain the slot
+/// independently of its entries. If it expires the slot, fenced writes are
+/// rejected until a writer writes the fence again.
 ///
 /// Reading the fence and then calling `write` is insufficient: leadership can
 /// change between those two operations. Implementations must check the fence
