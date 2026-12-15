@@ -68,8 +68,6 @@ pub mod commit_intention {
 
         let intention =
             intention.ok_or_else(|| Status::invalid_argument("intention variant is required"))?;
-        agentbus_api::intention_texts(&intention)
-            .map_err(|error| Status::invalid_argument(error.to_string()))?;
         Ok(CommitIntentionCommand {
             bus_id: bus_id.ok_or_else(|| Status::invalid_argument("bus_id is required"))?,
             intention,
@@ -114,29 +112,6 @@ pub mod commit_intention {
                 },
                 intention: intention::Intention::StringIntention("run tool".to_string()),
             }
-        }
-
-        #[test]
-        fn group_request_round_trips_and_rejects_empty_group() {
-            let mut command = command();
-            command.intention = intention::Intention::GroupIntention(
-                agent_bus_proto_rust::agent_bus::GroupIntention {
-                    intentions: vec!["run tool".into()],
-                },
-            );
-            let request = proto_from_native_request(command.clone());
-            assert_eq!(native_from_proto_request(request.clone()).unwrap(), command);
-            let mut invalid = request;
-            let Some(intention::Intention::GroupIntention(group)) =
-                invalid.intention.as_mut().unwrap().intention.as_mut()
-            else {
-                unreachable!()
-            };
-            group.intentions.clear();
-            assert_eq!(
-                native_from_proto_request(invalid).unwrap_err().code(),
-                Code::InvalidArgument
-            );
         }
 
         #[test]

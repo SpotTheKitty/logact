@@ -18,7 +18,6 @@ mod defs {
     use agentbus_api::AgentBus;
     use agentbus_api::AgentBusError;
     use agentbus_api::environment::Environment;
-    use agentbus_api::intention_texts;
     use agentbus_simulator::Simulator;
     use anyhow::Result;
     use conformance::ConformanceFixture;
@@ -38,11 +37,9 @@ mod defs {
             .map(
                 |entry| match entry.payload.as_ref().and_then(|p| p.payload.as_ref()) {
                     Some(payload::Payload::Intention(Intention {
-                        intention: Some(intention),
+                        intention: Some(intention::Intention::StringIntention(text)),
                         ..
-                    })) => intention_texts(intention)
-                        .expect("string intention")
-                        .concat(),
+                    })) => text.clone(),
                     other => panic!("expected an intention, got {other:?}"),
                 },
             )

@@ -21,7 +21,6 @@ mod defs {
     use agent_bus_proto_rust::agent_bus::payload;
     use agentbus_api::BusId;
     use agentbus_api::Environment;
-    use agentbus_api::intention_texts;
     use agentbus_tests::common::helpers::read_linearizable_snapshot;
     use agentbus_tests::decisions::first_decisions;
     use anyhow::Result;
@@ -65,12 +64,9 @@ mod defs {
             .iter()
             .filter_map(|entry| match entry.payload.as_ref()?.payload.as_ref()? {
                 payload::Payload::Intention(Intention {
-                    intention: Some(intention),
+                    intention: Some(intention::Intention::StringIntention(text)),
                     ..
-                }) => Some((
-                    entry.header.as_ref()?.log_position,
-                    intention_texts(intention).ok()?.concat(),
-                )),
+                }) => Some((entry.header.as_ref()?.log_position, text.clone())),
                 _ => None,
             })
             .collect()
