@@ -10,6 +10,7 @@ mod defs {
     //! Scenarios for fenced writers sharing conditional storage.
 
     use std::cell::Cell;
+    use std::ops::Range;
     use std::rc::Rc;
     use std::time::Duration;
 
@@ -83,24 +84,30 @@ mod defs {
         F: WriteOnceSpaceTestFixture<Env = Simulator>,
     {
         const ADDRESSES: u64 = 32;
-        let writer = |parity: u64| {
-            let mut space = fixture.create_impl();
-            async move {
-                for address in (0..ADDRESSES).filter(|address| address % 2 == parity) {
-                    let value = Bytes::from(address.to_string());
-                    while let Err(error) = space.write("bus", address, value.clone()).await {
-                        ensure!(
-                            matches!(error, WriteOnceError::BackendUnavailable(_)),
-                            "unexpected error writing {address}: {error:?}"
-                        );
-                    }
+        let mut even = fixture.create_impl();
+        let mut odd = fixture.create_impl();
+        let window_size = even.window_size().get().min(ADDRESSES);
+        let write = async |space: &mut F::Impl, addresses: Range<u64>, parity: u64| {
+            for address in addresses.filter(|address| address % 2 == parity) {
+                let value = Bytes::from(address.to_string());
+                while let Err(error) = space.write("bus", address, value.clone()).await {
+                    ensure!(
+                        matches!(error, WriteOnceError::BackendUnavailable(_)),
+                        "unexpected error writing {address}: {error:?}"
+                    );
                 }
-                Ok(())
             }
+            Ok(())
         };
-        let (even, odd) = futures::future::join(writer(0), writer(1)).await;
-        even?;
-        odd?;
+        // The writers can overlap within a window. Finish both halves before
+        // advancing so a fast writer cannot leave a hole below the next window.
+        for start in (0..ADDRESSES).step_by(window_size as usize) {
+            let end = (start + window_size).min(ADDRESSES);
+            futures::try_join!(
+                write(&mut even, start..end, 0),
+                write(&mut odd, start..end, 1)
+            )?;
+        }
         let reader = fixture.create_impl();
         for address in 0..ADDRESSES {
             ensure!(reader.read("bus", address).await? == Some(Bytes::from(address.to_string())));
