@@ -289,6 +289,67 @@ mod defs {
         Ok(())
     }
 
+    /// Payload expiry must not free retained addresses or move the tail back,
+    /// including when all payloads expire and a fresh client discovers the tail.
+    #[scenario(sim_only, ttl_ms = 100, metadata_keys_without_ttl, retry)]
+    pub async fn run_test_retained_versions_preserve_tail_after_payload_expiry<F>(
+        fixture: &F,
+    ) -> Result<()>
+    where
+        F: WriteOnceSpaceTestFixture<Env = Simulator>,
+    {
+        let env = fixture.get_env();
+        let mut writer = fixture.create_impl();
+        for address in 0..3 {
+            writer
+                .write(DEFAULT_SPACE, address, Bytes::from("old"))
+                .await?;
+        }
+        // Exercise the write cache and reads before advancing the storage clock.
+        assert_eq!(
+            writer.read(DEFAULT_SPACE, 0).await?,
+            Some(Bytes::from("old"))
+        );
+        env.sleep(Duration::from_millis(60)).await;
+        writer.write(DEFAULT_SPACE, 3, Bytes::from("live")).await?;
+        env.sleep(Duration::from_millis(60)).await;
+
+        let mut fresh = fixture.create_impl();
+        for reader in [&writer, &fresh] {
+            for address in 0..3 {
+                assert!(matches!(reader.read(DEFAULT_SPACE, address).await,
+                    Err(WriteOnceError::DataExpired(actual)) if actual == address));
+            }
+            assert_eq!(
+                reader.read(DEFAULT_SPACE, 3).await?,
+                Some(Bytes::from("live"))
+            );
+            assert_eq!(reader.read(DEFAULT_SPACE, 4).await?, None);
+            assert_eq!(reader.tail(DEFAULT_SPACE).await?.contiguous_tail, 4);
+        }
+        assert!(matches!(
+            fresh
+                .write(DEFAULT_SPACE, 0, Bytes::from("overwrite"))
+                .await,
+            Err(WriteOnceError::AddressAlreadyExists(0))
+        ));
+        env.sleep(Duration::from_millis(100)).await;
+        for address in 0..4 {
+            assert!(matches!(fresh.read(DEFAULT_SPACE, address).await,
+                Err(WriteOnceError::DataExpired(actual)) if actual == address));
+        }
+        assert_eq!(fresh.tail(DEFAULT_SPACE).await?.contiguous_tail, 4);
+        fresh.write(DEFAULT_SPACE, 4, Bytes::from("after")).await?;
+        assert_eq!(writer.tail(DEFAULT_SPACE).await?.contiguous_tail, 5);
+        assert_eq!(
+            writer.read(DEFAULT_SPACE, 4).await?,
+            Some(Bytes::from("after"))
+        );
+        assert_eq!(fresh.read("other", 0).await?, None);
+        assert_eq!(fresh.tail("other").await?.contiguous_tail, 0);
+        Ok(())
+    }
+
     // The scenarios above, through lossy storage with retries: no transient
     // error may reach the caller.
 

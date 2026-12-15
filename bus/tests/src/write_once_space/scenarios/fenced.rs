@@ -163,6 +163,7 @@ mod defs {
             let holds_value = stored.as_ref() == Some(&value);
             let consistent = match &result {
                 Ok(()) => holds_value,
+                Err(WriteOnceError::DataExpired(_)) => false,
                 Err(WriteOnceError::AddressAlreadyExists(_)) => stored.is_some() && !holds_value,
                 Err(WriteOnceError::AmbiguousWrite(_) | WriteOnceError::Timeout(_)) => true,
                 Err(WriteOnceError::BackendUnavailable(_) | WriteOnceError::InternalError(_)) => {

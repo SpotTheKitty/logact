@@ -11,6 +11,7 @@ mod defs {
 
     use std::time::Duration;
 
+    use agentbus_api::ConditionalWriteError;
     use agentbus_api::ConditionalWriteSpace;
     use agentbus_api::FenceVersion;
     use agentbus_api::FencedConditionalWriteSpace;
@@ -926,6 +927,129 @@ mod defs {
             FencedWriteOutcome::FenceMismatch,
             "an expired fence must reject the write"
         );
+        Ok(())
+    }
+
+    /// Versions remain conditional-write guards after payload expiry. Fence
+    /// payloads contain coordination metadata and must survive too.
+    #[scenario(sim_only, ttl_ms = 100, metadata_keys_without_ttl)]
+    pub async fn run_test_retained_metadata_after_payload_expiry<F>(fixture: &F) -> Result<()>
+    where
+        F: ConditionalWriteSpaceTestFixture<Env = Simulator, Impl: FencedConditionalWriteSpace>,
+    {
+        let env = fixture.get_env();
+        let mut writer = fixture.create_impl();
+        let fence = write_fence(&mut writer, DEFAULT_SPACE, None, "lease-a").await?;
+        let plain_version = writer
+            .write(DEFAULT_SPACE, 0, None, Bytes::from("plain"))
+            .await?
+            .expect("insert should succeed");
+        let FencedWriteOutcome::Written(fenced_version) = writer
+            .write_fenced(
+                DEFAULT_SPACE,
+                1,
+                None,
+                Bytes::from("fenced"),
+                &fence.version,
+            )
+            .await?
+        else {
+            panic!("fenced insert should succeed");
+        };
+        env.sleep(Duration::from_millis(120)).await;
+
+        let mut fresh = fixture.create_impl();
+        for reader in [&writer, &fresh] {
+            for address in 0..2 {
+                assert!(matches!(reader.read(DEFAULT_SPACE, address).await,
+                    Err(ConditionalWriteError::DataExpired(actual)) if actual == address));
+            }
+            assert_eq!(reader.read(DEFAULT_SPACE, 2).await?, None);
+            assert_eq!(reader.read_fence(DEFAULT_SPACE).await?, Some(fence.clone()));
+            assert_eq!(reader.tail(DEFAULT_SPACE).await?.contiguous_tail, 2);
+        }
+        assert_eq!(
+            fresh
+                .write(DEFAULT_SPACE, 0, None, Bytes::from("overwrite"))
+                .await?,
+            None
+        );
+        assert_eq!(
+            fresh
+                .write_fenced(
+                    DEFAULT_SPACE,
+                    1,
+                    None,
+                    Bytes::from("overwrite"),
+                    &fence.version
+                )
+                .await?,
+            FencedWriteOutcome::AddressConflict
+        );
+        // Retention must not prevent replacing data with its retained version.
+        let next = fresh
+            .write(
+                DEFAULT_SPACE,
+                0,
+                Some(plain_version.clone()),
+                Bytes::from("new"),
+            )
+            .await?
+            .expect("retained version should match");
+        assert_eq!(
+            fresh
+                .write(DEFAULT_SPACE, 0, Some(plain_version), Bytes::from("stale"))
+                .await?,
+            None
+        );
+        let FencedWriteOutcome::Written(_) = fresh
+            .write_fenced(
+                DEFAULT_SPACE,
+                1,
+                Some(fenced_version),
+                Bytes::from("new fenced"),
+                &fence.version,
+            )
+            .await?
+        else {
+            panic!("retained fenced version should match");
+        };
+        assert_eq!(
+            fresh.read(DEFAULT_SPACE, 0).await?,
+            Some(VersionedValue {
+                version: next,
+                value: Bytes::from("new")
+            })
+        );
+        assert!(matches!(
+            fresh
+                .write_fenced(DEFAULT_SPACE, 2, None, Bytes::from("after"), &fence.version)
+                .await?,
+            FencedWriteOutcome::Written(_)
+        ));
+        assert_eq!(fresh.tail(DEFAULT_SPACE).await?.contiguous_tail, 3);
+
+        // A permanent fence can still be replaced, invalidating the old writer.
+        let replacement = write_fence(
+            &mut fresh,
+            DEFAULT_SPACE,
+            Some(fence.version.clone()),
+            "lease-b",
+        )
+        .await?;
+        assert_eq!(
+            writer
+                .write_fenced(DEFAULT_SPACE, 3, None, Bytes::from("stale"), &fence.version)
+                .await?,
+            FencedWriteOutcome::FenceMismatch
+        );
+        env.sleep(Duration::from_millis(120)).await;
+        assert_eq!(writer.read_fence(DEFAULT_SPACE).await?, Some(replacement));
+        assert!(matches!(
+            writer.read(DEFAULT_SPACE, 0).await,
+            Err(ConditionalWriteError::DataExpired(0))
+        ));
+        assert_eq!(writer.tail(DEFAULT_SPACE).await?.contiguous_tail, 3);
         Ok(())
     }
 

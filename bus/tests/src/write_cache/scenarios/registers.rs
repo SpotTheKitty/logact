@@ -12,6 +12,7 @@ mod defs {
     use std::rc::Rc;
     use std::time::Duration;
 
+    use agentbus_api::ConditionalWriteError;
     use agentbus_api::ConditionalWriteSpace;
     use agentbus_api::Environment;
     use agentbus_api::FencedConditionalWriteSpace;
@@ -767,6 +768,64 @@ mod defs {
             persisted(fixture, "space", 1).await?,
             Some(Bytes::from("new"))
         );
+        Ok(())
+    }
+
+    /// Expired payloads fail flush without reclaiming the entry, including
+    /// after its fence is replaced and another handle retries it.
+    #[scenario(sim_only, ttl_ms = 100, metadata_keys_without_ttl)]
+    pub async fn run_cache_flush_keeps_entry_after_payload_expiry<F>(fixture: &F) -> Result<()>
+    where
+        F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
+    {
+        let space = "expired cache payload";
+        let target = take_space(fixture, space).await?;
+        let mut cache = fixture.create_impl();
+        let id = cache.create().await?;
+        let value = Bytes::from("persisted before expiry");
+        cache.write(&id, &target, 0, value.clone()).await?;
+        let mut backing = fixture.backing().create_impl();
+        backing
+            .write(space, 0, None, value)
+            .await?
+            .context("existing payload setup conflicted")?;
+        fixture.get_env().sleep(Duration::from_millis(120)).await;
+        assert!(matches!(
+            backing.read(space, 0).await,
+            Err(ConditionalWriteError::DataExpired(0))
+        ));
+        for flusher in [cache, fixture.create_impl()] {
+            let error = flusher
+                .flush(&id, false)
+                .await
+                .expect_err("expired payload must fail flush");
+            let WriteCacheError::Internal(cause) = error else {
+                panic!("expected an internal error, got {error:?}");
+            };
+            assert!(matches!(
+                cause.downcast_ref::<ConditionalWriteError>(),
+                Some(ConditionalWriteError::DataExpired(0))
+            ));
+        }
+        assert!(matches!(
+            backing.read(space, 0).await,
+            Err(ConditionalWriteError::DataExpired(0))
+        ));
+        assert_eq!(backing.tail(space).await?.contiguous_tail, 1);
+        take_space(fixture, space).await?;
+        // A new handle still sees the pending entry after the fence changes.
+        let error = fixture
+            .create_impl()
+            .flush(&id, false)
+            .await
+            .expect_err("a replaced fence must not reclaim an expired entry");
+        let WriteCacheError::Internal(cause) = error else {
+            panic!("expected an internal error, got {error:?}");
+        };
+        assert!(matches!(
+            cause.downcast_ref::<ConditionalWriteError>(),
+            Some(ConditionalWriteError::DataExpired(0))
+        ));
         Ok(())
     }
 

@@ -32,8 +32,9 @@ use rand::RngExt as _;
 ///
 /// All clones share the same underlying state. With a TTL, each successful write
 /// expires that long after it is stored, by the environment's unsafe wall clock.
-/// An expired entry is treated as absent, so a write expecting an empty address
-/// can reclaim it.
+/// By default its version expires too, allowing the address to be reclaimed.
+/// With metadata retention, expired payloads return `DataExpired` while their
+/// versions continue to protect occupied addresses and determine the tail.
 ///
 /// Each successful write gets a random version from the environment, so
 /// versions are unordered and callers can rely only on comparing them for
@@ -42,19 +43,29 @@ use rand::RngExt as _;
 pub struct InMemoryConditionalWriteSpace {
     state: Rc<RefCell<HashMap<String, HashMap<u64, Entry>>>>,
     fences: Rc<RefCell<HashMap<String, Entry>>>,
-    ttl: Option<WallClockTtl>,
+    payload_ttl: Option<WallClockTtl>,
+    metadata_ttl: Option<WallClockTtl>,
     window_size: NonZeroU64,
     random_version: Rc<dyn Fn() -> Version>,
 }
 
 struct Entry {
     value: VersionedValue,
-    written_at: Option<UnsafeWallTime>,
+    payload_written_at: Option<UnsafeWallTime>,
+    metadata_written_at: Option<UnsafeWallTime>,
 }
 
 impl Entry {
-    fn is_live(&self, check: Option<TtlCheck>) -> bool {
-        match (self.written_at, check) {
+    fn is_metadata_live(&self, check: Option<TtlCheck>) -> bool {
+        Self::is_live(self.metadata_written_at, check)
+    }
+
+    fn is_payload_live(&self, check: Option<TtlCheck>) -> bool {
+        Self::is_live(self.payload_written_at, check)
+    }
+
+    fn is_live(written_at: Option<UnsafeWallTime>, check: Option<TtlCheck>) -> bool {
+        match (written_at, check) {
             (Some(written_at), Some(check)) => check.is_live(written_at),
             _ => true,
         }
@@ -69,7 +80,7 @@ fn is_version_match_and_alive(
     check: Option<TtlCheck>,
     expected: Option<&Version>,
 ) -> bool {
-    let existing = existing.filter(|entry| entry.is_live(check));
+    let existing = existing.filter(|entry| entry.is_metadata_live(check));
     match (expected, existing) {
         (None, None) => true,
         (Some(expected), Some(actual)) => *expected == actual.value.version,
@@ -82,7 +93,8 @@ impl InMemoryConditionalWriteSpace {
         Self {
             state: Rc::new(RefCell::new(HashMap::new())),
             fences: Rc::new(RefCell::new(HashMap::new())),
-            ttl: None,
+            payload_ttl: None,
+            metadata_ttl: None,
             window_size,
             random_version: Rc::new(move || {
                 let version: u64 = environment.with_rng(|rng| rng.random());
@@ -97,23 +109,46 @@ impl InMemoryConditionalWriteSpace {
         ttl: Duration,
         window_size: NonZeroU64,
     ) -> Self {
+        let ttl = WallClockTtl::new(environment.clone(), ttl);
         Self {
-            ttl: Some(WallClockTtl::new(environment.clone(), ttl)),
+            payload_ttl: Some(ttl.clone()),
+            metadata_ttl: Some(ttl),
             ..Self::new(environment, window_size)
         }
     }
 
-    fn check(&self) -> Option<TtlCheck> {
-        self.ttl.as_ref().map(WallClockTtl::check)
+    /// Retain entry versions and both parts of the metadata-only fence,
+    /// while payloads keep their TTL.
+    pub fn with_metadata_keys_without_ttl(mut self, enabled: bool) -> Self {
+        self.metadata_ttl = if enabled {
+            None
+        } else {
+            self.payload_ttl.clone()
+        };
+        self
     }
 
-    fn new_entry(&self, value: Bytes, check: Option<TtlCheck>) -> Entry {
+    fn check(&self) -> Option<TtlCheck> {
+        self.payload_ttl.as_ref().map(WallClockTtl::check)
+    }
+
+    fn metadata_check(&self) -> Option<TtlCheck> {
+        self.metadata_ttl.as_ref().map(WallClockTtl::check)
+    }
+
+    fn new_entry(
+        &self,
+        value: Bytes,
+        payload_check: Option<TtlCheck>,
+        metadata_check: Option<TtlCheck>,
+    ) -> Entry {
         Entry {
             value: VersionedValue {
                 version: (self.random_version)(),
                 value,
             },
-            written_at: check.map(|check| check.now()),
+            payload_written_at: payload_check.map(|check| check.now()),
+            metadata_written_at: metadata_check.map(|check| check.now()),
         }
     }
 }
@@ -129,7 +164,11 @@ impl ConditionalWriteSpace for InMemoryConditionalWriteSpace {
         let Some(space) = state.get(space_id) else {
             return Ok(Tail::default());
         };
-        let is_live = |address: &u64| space.get(address).is_some_and(|entry| entry.is_live(check));
+        let is_live = |address: &u64| {
+            space
+                .get(address)
+                .is_some_and(|entry| entry.is_metadata_live(check))
+        };
 
         let Some(highest_written) = space.keys().copied().filter(is_live).max() else {
             return Ok(Tail::default());
@@ -158,7 +197,7 @@ impl ConditionalWriteSpace for InMemoryConditionalWriteSpace {
         if !is_version_match_and_alive(space.get(&address), check, expected_version.as_ref()) {
             return Ok(None);
         }
-        let entry = self.new_entry(value, check);
+        let entry = self.new_entry(value, check, self.metadata_check());
         let version = entry.value.version.clone();
         space.insert(address, entry);
         Ok(Some(version))
@@ -170,13 +209,18 @@ impl ConditionalWriteSpace for InMemoryConditionalWriteSpace {
         address: u64,
     ) -> ConditionalWriteResult<Option<VersionedValue>> {
         let check = self.check();
-        Ok(self
-            .state
-            .borrow()
+        let state = self.state.borrow();
+        let Some(entry) = state
             .get(space_id)
             .and_then(|space| space.get(&address))
-            .filter(|entry| entry.is_live(check))
-            .map(|entry| entry.value.clone()))
+            .filter(|entry| entry.is_metadata_live(check))
+        else {
+            return Ok(None);
+        };
+        if !entry.is_payload_live(check) {
+            return Err(ConditionalWriteError::DataExpired(address));
+        }
+        Ok(Some(entry.value.clone()))
     }
 }
 
@@ -187,7 +231,7 @@ impl FencedConditionalWriteSpace for InMemoryConditionalWriteSpace {
             .fences
             .borrow()
             .get(space_id)
-            .filter(|entry| entry.is_live(check))
+            .filter(|entry| entry.is_metadata_live(check))
             .map(|entry| WriteFence {
                 version: FenceVersion(entry.value.version.clone()),
                 value: entry.value.value.clone(),
@@ -206,7 +250,8 @@ impl FencedConditionalWriteSpace for InMemoryConditionalWriteSpace {
         if !is_version_match_and_alive(fences.get(space_id), check, expected) {
             return Ok(None);
         }
-        let entry = self.new_entry(value, check);
+        let metadata_check = self.metadata_check();
+        let entry = self.new_entry(value, metadata_check, metadata_check);
         let fence = WriteFence {
             version: FenceVersion(entry.value.version.clone()),
             value: entry.value.value.clone(),
@@ -224,10 +269,9 @@ impl FencedConditionalWriteSpace for InMemoryConditionalWriteSpace {
         fence_version: &FenceVersion,
     ) -> ConditionalWriteResult<FencedWriteOutcome> {
         let check = self.check();
-        let holds_fence =
-            self.fences.borrow().get(space_id).is_some_and(|entry| {
-                entry.is_live(check) && entry.value.version == fence_version.0
-            });
+        let holds_fence = self.fences.borrow().get(space_id).is_some_and(|entry| {
+            entry.is_metadata_live(check) && entry.value.version == fence_version.0
+        });
         if !holds_fence {
             return Ok(FencedWriteOutcome::FenceMismatch);
         }
@@ -236,7 +280,7 @@ impl FencedConditionalWriteSpace for InMemoryConditionalWriteSpace {
         if !is_version_match_and_alive(space.get(&address), check, expected_version.as_ref()) {
             return Ok(FencedWriteOutcome::AddressConflict);
         }
-        let entry = self.new_entry(value, check);
+        let entry = self.new_entry(value, check, self.metadata_check());
         let version = entry.value.version.clone();
         space.insert(address, entry);
         Ok(FencedWriteOutcome::Written(version))

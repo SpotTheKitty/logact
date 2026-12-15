@@ -33,6 +33,7 @@ impl<C> WriteOnceSpaceAdapter<C> {
 
 fn map_conditional_read_error(error: ConditionalWriteError) -> WriteOnceError {
     match error {
+        ConditionalWriteError::DataExpired(address) => WriteOnceError::DataExpired(address),
         ConditionalWriteError::TransactionConflict(source) => {
             WriteOnceError::BackendUnavailable(source)
         }
@@ -46,6 +47,7 @@ fn map_conditional_read_error(error: ConditionalWriteError) -> WriteOnceError {
 
 fn map_conditional_write_error(error: ConditionalWriteError, address: u64) -> WriteOnceError {
     match error {
+        ConditionalWriteError::DataExpired(address) => WriteOnceError::DataExpired(address),
         // Transaction conflicts do not necessarily mean the write failed:
         // an earlier attempt retried by the backend client may have committed.
         ConditionalWriteError::TransactionConflict(_) => WriteOnceError::AmbiguousWrite(address),

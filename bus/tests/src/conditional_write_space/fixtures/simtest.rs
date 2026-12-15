@@ -50,7 +50,8 @@ impl SimulatorFixture for InMemoryConditionalWriteSpaceFixture {
                 InMemoryConditionalWriteSpace::with_ttl(env.clone(), ttl, TEST_WINDOW_SIZE)
             }
             None => InMemoryConditionalWriteSpace::new(env.clone(), TEST_WINDOW_SIZE),
-        };
+        }
+        .with_metadata_keys_without_ttl(config.metadata_keys_without_ttl);
         Ok(Self {
             space: LatencyWrapper::new(space, env.clone()),
             env,

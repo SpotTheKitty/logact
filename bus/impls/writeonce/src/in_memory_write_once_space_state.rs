@@ -19,8 +19,8 @@ use bytes::Bytes;
 ///
 /// Uses a nested HashMap internally. Each (space_id, address) pair can only be
 /// written once; subsequent writes return `WriteOnceError::AddressAlreadyExists`.
-/// An entry past its expiry is treated as absent, so its address can be written
-/// again.
+/// Payloads and address occupancy have independent lifetimes. An expired
+/// payload with retained metadata returns `DataExpired` and remains occupied.
 #[derive(Default)]
 pub struct InMemoryWriteOnceSpaceState {
     spaces: HashMap<String, HashMap<u64, Entry>>,
@@ -28,16 +28,30 @@ pub struct InMemoryWriteOnceSpaceState {
 
 struct Entry {
     value: Bytes,
-    written_at: Option<UnsafeWallTime>,
+    payload_written_at: Option<UnsafeWallTime>,
+    metadata_written_at: Option<UnsafeWallTime>,
 }
 
 impl Entry {
-    fn is_live(&self, check: Option<TtlCheck>) -> bool {
-        match (self.written_at, check) {
+    fn is_metadata_live(&self, check: Option<TtlCheck>) -> bool {
+        Self::is_live(self.metadata_written_at, check)
+    }
+
+    fn is_payload_live(&self, check: Option<TtlCheck>) -> bool {
+        Self::is_live(self.payload_written_at, check)
+    }
+
+    fn is_live(written_at: Option<UnsafeWallTime>, check: Option<TtlCheck>) -> bool {
+        match (written_at, check) {
             (Some(written_at), Some(check)) => check.is_live(written_at),
             _ => true,
         }
     }
+}
+
+pub(super) struct EntryTtlChecks {
+    pub payload: Option<TtlCheck>,
+    pub metadata: Option<TtlCheck>,
 }
 
 impl InMemoryWriteOnceSpaceState {
@@ -52,26 +66,44 @@ impl InMemoryWriteOnceSpaceState {
         space_id: &str,
         address: u64,
         value: Bytes,
-        check: Option<TtlCheck>,
+        checks: EntryTtlChecks,
     ) -> WriteOnceResult<()> {
         let space = self.spaces.entry(space_id.to_string()).or_default();
         if space
             .get(&address)
-            .is_some_and(|entry| entry.is_live(check))
+            .is_some_and(|entry| entry.is_metadata_live(checks.payload))
         {
             return Err(WriteOnceError::AddressAlreadyExists(address));
         }
-        let written_at = check.map(|check| check.now());
-        space.insert(address, Entry { value, written_at });
+        space.insert(
+            address,
+            Entry {
+                value,
+                payload_written_at: checks.payload.map(|check| check.now()),
+                metadata_written_at: checks.metadata.map(|check| check.now()),
+            },
+        );
         Ok(())
     }
 
-    pub fn read(&self, space_id: &str, address: u64, check: Option<TtlCheck>) -> Option<Bytes> {
-        self.spaces
-            .get(space_id)?
-            .get(&address)
-            .filter(|entry| entry.is_live(check))
-            .map(|entry| entry.value.clone())
+    pub fn read(
+        &self,
+        space_id: &str,
+        address: u64,
+        check: Option<TtlCheck>,
+    ) -> WriteOnceResult<Option<Bytes>> {
+        let Some(entry) = self
+            .spaces
+            .get(space_id)
+            .and_then(|space| space.get(&address))
+            .filter(|entry| entry.is_metadata_live(check))
+        else {
+            return Ok(None);
+        };
+        if !entry.is_payload_live(check) {
+            return Err(WriteOnceError::DataExpired(address));
+        }
+        Ok(Some(entry.value.clone()))
     }
 
     pub fn tail(
@@ -83,7 +115,11 @@ impl InMemoryWriteOnceSpaceState {
         let Some(space) = self.spaces.get(space_id) else {
             return Ok(Tail::default());
         };
-        let is_live = |address: &u64| space.get(address).is_some_and(|entry| entry.is_live(check));
+        let is_live = |address: &u64| {
+            space
+                .get(address)
+                .is_some_and(|entry| entry.is_metadata_live(check))
+        };
 
         let Some(highest_written) = space.keys().copied().filter(is_live).max() else {
             return Ok(Tail::default());

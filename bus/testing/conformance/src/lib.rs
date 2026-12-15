@@ -58,6 +58,9 @@ pub trait ConformanceFixture: Sized {
 pub struct TestConfig {
     /// `ttl_ms = <int>`: how long each write lives before it expires.
     pub ttl: Option<Duration>,
+    /// `metadata_keys_without_ttl`: model retained storage metadata,
+    /// while payloads retain `ttl`.
+    pub metadata_keys_without_ttl: bool,
     /// `latency_ms = <int>` / `loss = <float>`: latency the simulator injects
     /// into the bottom-most APIs a fixture builds. It configures the simulator,
     /// not the fixture (see [`try_new_fixture`]).

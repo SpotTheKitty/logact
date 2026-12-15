@@ -6,7 +6,7 @@
  */
 
 //! The commit service as production servers build it, with in-memory stand-ins
-//! for ZippyDB. Like the server, each replica reads the environment's feature
+//! for durable storage. Like the server, each replica reads the environment's feature
 //! flags to pick buffering and runs behind the `channeled_svc` `ChanneledCommitService`
 //! over a bus behind its own `channeled_svc` channel, with gates that admit
 //! every request.
@@ -94,7 +94,7 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
         let FeatureFlags {
             enable_commit_buffering: buffering,
             enable_fenced_write_once_space: _,
-            enable_zippydb_metadata_keys_without_ttl: _,
+            enable_metadata_keys_without_ttl: _,
         } = env.feature_flags();
         let bus = self.bus_fixture.create_impl();
         let storage = self.storage.clone();

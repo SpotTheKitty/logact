@@ -97,6 +97,7 @@ fn record_latency(metrics: &dyn AgentBusMetrics, key: &str, elapsed: Duration) {
 
 fn write_once_error_code(err: &WriteOnceError) -> &'static str {
     match err {
+        WriteOnceError::DataExpired(_) => "DataExpired",
         WriteOnceError::AddressAlreadyExists(_) => "AddressAlreadyExists",
         WriteOnceError::AmbiguousWrite(_) => "AmbiguousWrite",
         WriteOnceError::Timeout(_) => "Timeout",
@@ -185,7 +186,8 @@ impl<W: WriteOnceSpace, E: Environment> WriteOnceSpace for ObservableWriteOnceSp
                     .record_counter(&self.metric_key("write", "num_conflicts"), 1, NO_TAGS);
             }
             Err(
-                WriteOnceError::AmbiguousWrite(_)
+                WriteOnceError::DataExpired(_)
+                | WriteOnceError::AmbiguousWrite(_)
                 | WriteOnceError::Timeout(_)
                 | WriteOnceError::BackendUnavailable(_)
                 | WriteOnceError::InternalError(_),
@@ -359,6 +361,11 @@ mod tests {
     #[test]
     fn write_once_error_codes_preserve_categories() {
         for (error, code, message) in [
+            (
+                WriteOnceError::DataExpired(1),
+                "DataExpired",
+                "data expired at address 1",
+            ),
             (
                 WriteOnceError::AddressAlreadyExists(1),
                 "AddressAlreadyExists",

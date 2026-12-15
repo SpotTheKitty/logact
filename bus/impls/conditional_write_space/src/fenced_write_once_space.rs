@@ -104,6 +104,7 @@ impl<C, W, E> FencedWriteOnceSpace<C, W, E> {
 /// and repeating a takeover is harmless.
 fn map_error(error: ConditionalWriteError) -> WriteOnceError {
     match error {
+        ConditionalWriteError::DataExpired(address) => WriteOnceError::DataExpired(address),
         ConditionalWriteError::Timeout(error) => WriteOnceError::Timeout(error),
         ConditionalWriteError::TransactionConflict(error)
         | ConditionalWriteError::BackendUnavailable(error) => {

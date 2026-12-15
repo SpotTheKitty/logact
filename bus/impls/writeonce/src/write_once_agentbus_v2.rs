@@ -53,6 +53,9 @@ fn tail_error_to_bus(error: WriteOnceError) -> AgentBusError {
 
 fn read_error_to_bus(error: WriteOnceError) -> AgentBusError {
     match error {
+        error @ WriteOnceError::DataExpired(_) => {
+            AgentBusError::PositionNotFound(anyhow::Error::new(error))
+        }
         error @ WriteOnceError::Timeout(_) => {
             AgentBusError::Timeout(anyhow::Error::new(error).context("WriteOnceSpace read failed"))
         }
@@ -222,6 +225,7 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
                     sequencer.advance(new_position);
                     continue;
                 }
+                (Err(error @ WriteOnceError::DataExpired(_)), _) => read_error_to_bus(error),
                 (Err(error @ WriteOnceError::Timeout(_)), _) => AgentBusError::Timeout(
                     anyhow::Error::new(error).context("WriteOnceSpace write failed"),
                 ),
@@ -573,7 +577,9 @@ impl<W: WriteOnceSpace + Clone + 'static, E: Environment + 'static, Q: Sequencer
 /// land, so that the next write to it finds out.
 fn written(result: &WriteOnceResult<()>) -> bool {
     match result {
-        Ok(()) | Err(WriteOnceError::AddressAlreadyExists(_)) => true,
+        Ok(()) | Err(WriteOnceError::AddressAlreadyExists(_) | WriteOnceError::DataExpired(_)) => {
+            true
+        }
         Err(
             WriteOnceError::AmbiguousWrite(_)
             | WriteOnceError::Timeout(_)
@@ -647,7 +653,7 @@ mod tests {
     use crate::windowed_sequencer::WindowedSequencer;
 
     /// Fails a write with `AmbiguousWrite` while another write to the same
-    /// address is in flight, as ZippyDB reports a transaction conflict.
+    /// address is in flight, modeling a backend transaction conflict.
     #[derive(Clone)]
     struct OverlapConflictSpace {
         inner: InMemoryWriteOnceSpace,

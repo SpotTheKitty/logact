@@ -20,7 +20,7 @@ fn map_error(error: ConditionalWriteError) -> WriteCacheError {
         ConditionalWriteError::Timeout(error) => WriteCacheError::Timeout(error),
         ConditionalWriteError::TransactionConflict(error)
         | ConditionalWriteError::BackendUnavailable(error) => WriteCacheError::Unavailable(error),
-        ConditionalWriteError::InternalError(error) => WriteCacheError::Internal(error),
+        error => WriteCacheError::Internal(error.into()),
     }
 }
 
@@ -78,13 +78,14 @@ async fn persist<C: FencedConditionalWriteSpace + Clone>(
         FencedWriteOutcome::Written(_) => return Ok(()),
         FencedWriteOutcome::FenceMismatch | FencedWriteOutcome::AddressConflict => {}
     }
-    match backing.read(space_id, address).await.map_err(map_error)? {
-        Some(stored) if stored.value == value => Ok(()),
-        Some(_) => Err(WriteCacheError::Internal(anyhow!(
+    match backing.read(space_id, address).await {
+        Ok(Some(stored)) if stored.value == value => Ok(()),
+        Ok(Some(_)) => Err(WriteCacheError::Internal(anyhow!(
             "{space_id} address {address} holds a different value than the cached entry"
         ))),
-        None => Err(WriteCacheError::AlreadyFenced(anyhow!(
+        Ok(None) => Err(WriteCacheError::AlreadyFenced(anyhow!(
             "the fence of {space_id} was replaced before address {address} was persisted"
         ))),
+        Err(error) => Err(map_error(error)),
     }
 }

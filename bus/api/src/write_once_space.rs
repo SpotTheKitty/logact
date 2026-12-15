@@ -19,6 +19,9 @@ use thiserror::Error;
 /// Error type for write-once address space operations
 #[derive(Error, Debug)]
 pub enum WriteOnceError {
+    /// The address was written, but its payload expired while its version remains.
+    #[error("data expired at address {0}")]
+    DataExpired(u64),
     #[error("address already exists: {0}")]
     AddressAlreadyExists(u64),
     /// The write's outcome is unknown: the address may hold this write's value,
@@ -91,6 +94,7 @@ pub trait WriteOnceSpace {
     ///
     /// Returns `Ok(Some(value))` if the address has a value.
     /// Returns `Ok(None)` if the address is empty.
+    /// Returns `DataExpired` if the address remains occupied after its payload expires.
     /// Returns `Err` if the backend read fails.
     fn read(
         &self,
@@ -110,8 +114,9 @@ pub trait WriteOnceSpace {
     /// addresses are written. The implementation can limit its scan to the
     /// last [`Self::window_size`] addresses.
     ///
-    /// Expired entries count as unwritten. A window of 1 returns the highest
-    /// surviving address plus one, or 0 if none survive; it does not recover an
+    /// Addresses whose occupancy metadata expires count as unwritten; expiring
+    /// only a payload leaves its address written. A window of 1 returns the
+    /// highest surviving address plus one, or 0 if none survive; it does not recover an
     /// expired history's high-water mark. Larger windows can return a hole within
     /// the window, including one left by TTL expiry.
     ///

@@ -55,7 +55,8 @@ impl<W, E> RetryingWriteOnceSpace<W, E> {
 fn is_transient(error: &WriteOnceError) -> bool {
     match error {
         WriteOnceError::Timeout(_) | WriteOnceError::BackendUnavailable(_) => true,
-        WriteOnceError::AddressAlreadyExists(_)
+        WriteOnceError::DataExpired(_)
+        | WriteOnceError::AddressAlreadyExists(_)
         | WriteOnceError::AmbiguousWrite(_)
         | WriteOnceError::InternalError(_) => false,
     }

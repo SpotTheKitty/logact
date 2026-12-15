@@ -21,6 +21,9 @@ use crate::Tail;
 
 #[derive(Error, Debug)]
 pub enum ConditionalWriteError {
+    /// The address was written, but its payload expired while its version remains.
+    #[error("data expired at address {0}")]
+    DataExpired(u64),
     #[error("transaction conflict")]
     TransactionConflict(#[source] anyhow::Error),
     #[error("timeout")]
@@ -63,6 +66,7 @@ pub trait ConditionalWriteSpace {
     /// Read the versioned value at the given address within a space.
     ///
     /// Returns `Some(VersionedValue)` if the address has been written, `None` if empty.
+    /// Returns `DataExpired` if the version remains after the payload expires.
     fn read(
         &self,
         space_id: &str,

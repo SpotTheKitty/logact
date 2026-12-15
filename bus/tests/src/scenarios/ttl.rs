@@ -15,12 +15,15 @@ mod defs {
     use agent_bus_proto_rust::agent_bus::*;
     use agentbus_api::AgentBus;
     use agentbus_api::AgentBusError;
+    use agentbus_api::BusResult;
+    use agentbus_api::WriteOnceError;
     use agentbus_api::environment::Environment;
     use anyhow::Result;
     use rand::RngExt as _;
 
     use crate::common::helpers::append_string_intention;
     use crate::fixtures::TailWindowFixture;
+    use crate::simulator::Simulator;
 
     fn positions(entries: &[BusEntry]) -> Vec<i64> {
         entries
@@ -172,6 +175,151 @@ mod defs {
             Vec::from_iter(surviving.start..tail + 2)
         );
         Ok(())
+    }
+
+    /// All payloads expire, yet both an existing bus and a fresh server must
+    /// retain the tail and append at new positions. Filtered reads cannot skip
+    /// expired history or turn it into an empty successful response.
+    #[scenario(sim_only, ttl_ms = 1000, metadata_keys_without_ttl, retry)]
+    pub async fn run_test_payload_expiry_preserves_tail<F>(fixture: &F) -> Result<()>
+    where
+        F: TailWindowFixture<Env = Simulator>,
+    {
+        let env = fixture.get_env();
+        let bus = fixture.create_impl();
+        let id = Some(BusId {
+            agent_bus_id: "retained".to_owned(),
+        });
+        for position in 0..3 {
+            assert_eq!(
+                append_string_intention(&bus, "retained".to_owned(), position.to_string()).await,
+                position
+            );
+        }
+        // Warm any read/write caches before actual simulator-clock expiry.
+        assert_eq!(
+            bus.poll(PollRequest {
+                bus_id: id.clone(),
+                max_entries: 3,
+                ..Default::default()
+            })
+            .await?
+            .entries
+            .len(),
+            3
+        );
+        env.sleep(Duration::from_millis(1200)).await;
+        let fresh = fixture.create_impl();
+        for reader in [&bus, &fresh] {
+            assert_eq!(
+                reader
+                    .check_tail(CheckTailRequest { bus_id: id.clone() })
+                    .await?
+                    .tail_position,
+                3
+            );
+            for filter in [
+                None,
+                Some(PayloadTypeFilter {
+                    payload_types: vec![SelectivePollType::Vote as i32],
+                }),
+            ] {
+                for result in expired_read_results(reader, "retained", filter).await {
+                    assert!(
+                        matches!(result, Err(AgentBusError::PositionNotFound(_))),
+                        "expired history must fail: {result:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            append_string_intention(&fresh, "retained".to_owned(), "fresh".to_owned()).await,
+            3
+        );
+        assert_eq!(
+            append_string_intention(&bus, "retained".to_owned(), "existing".to_owned()).await,
+            4
+        );
+        assert_eq!(
+            bus.check_tail(CheckTailRequest { bus_id: id.clone() })
+                .await?
+                .tail_position,
+            5
+        );
+        let read = fresh
+            .read_next(ReadNextRequest {
+                bus_id: id.clone(),
+                start_log_position: 3,
+                end_log_position: 5,
+                max_entries: 2,
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(positions(&read.entries), vec![3, 4]);
+        assert_eq!(read.next_start_position, 5);
+        assert_eq!(
+            append_string_intention(&fresh, "other".to_owned(), "isolated".to_owned()).await,
+            0
+        );
+        Ok(())
+    }
+
+    /// The production storage wrappers must preserve the specific storage cause
+    /// alongside the public bus history-loss error. Other bus implementations
+    /// need only satisfy the public contract tested above.
+    #[scenario_for(agentbus_tests::fixtures::simtest::BusProductionShape, suffix = expired_data_cause, sim_only, ttl_ms = 1000, metadata_keys_without_ttl, retry)]
+    pub async fn run_test_expired_data_preserves_bus_error_cause<F>(fixture: &F) -> Result<()>
+    where
+        F: TailWindowFixture<Env = Simulator>,
+    {
+        run_test_payload_expiry_preserves_tail(fixture).await?;
+        let bus = fixture.create_impl();
+        for filter in [
+            None,
+            Some(PayloadTypeFilter {
+                payload_types: vec![SelectivePollType::Vote as i32],
+            }),
+        ] {
+            for result in expired_read_results(&bus, "retained", filter).await {
+                let Err(AgentBusError::PositionNotFound(source)) = result else {
+                    panic!("expired history must fail: {result:?}");
+                };
+                assert!(matches!(
+                    source.downcast_ref::<WriteOnceError>(),
+                    Some(WriteOnceError::DataExpired(0))
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn expired_read_results<B: AgentBus>(
+        bus: &B,
+        bus_id: &str,
+        filter: Option<PayloadTypeFilter>,
+    ) -> [BusResult<()>; 2] {
+        let id = Some(BusId {
+            agent_bus_id: bus_id.to_owned(),
+        });
+        [
+            bus.poll(PollRequest {
+                bus_id: id.clone(),
+                start_log_position: 0,
+                max_entries: 3,
+                filter: filter.clone(),
+            })
+            .await
+            .map(|_| ()),
+            bus.read_next(ReadNextRequest {
+                bus_id: id.clone(),
+                start_log_position: 0,
+                end_log_position: 3,
+                max_entries: 3,
+                filter,
+            })
+            .await
+            .map(|_| ()),
+        ]
     }
 }
 

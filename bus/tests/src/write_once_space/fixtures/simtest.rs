@@ -63,11 +63,12 @@ impl ConformanceFixture for InMemoryWriteOnceSpaceFixture {
 }
 
 /// In-memory storage whose writes expire after `ttl`, if set.
-fn in_memory_space(env: &Rc<Simulator>, ttl: Option<Duration>) -> InMemoryWriteOnceSpace {
-    match ttl {
+fn in_memory_space(env: &Rc<Simulator>, config: &TestConfig) -> InMemoryWriteOnceSpace {
+    match config.ttl {
         Some(ttl) => InMemoryWriteOnceSpace::with_ttl(env.clone(), ttl, TEST_WINDOW_SIZE),
         None => InMemoryWriteOnceSpace::new(TEST_WINDOW_SIZE),
     }
+    .with_metadata_keys_without_ttl(config.metadata_keys_without_ttl)
 }
 
 impl SimulatorFixture for InMemoryWriteOnceSpaceFixture {
@@ -79,7 +80,7 @@ impl SimulatorFixture for InMemoryWriteOnceSpaceFixture {
     fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
         let env = Rc::new(simulator);
         Ok(Self {
-            space: backend(in_memory_space(&env, config.ttl), &env, config),
+            space: backend(in_memory_space(&env, config), &env, config),
             env,
         })
     }
@@ -231,7 +232,7 @@ impl SimulatorFixture for ChanneledWriteOnceSpaceFixture {
     fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
         let env = Rc::new(simulator);
         let (channeled_space, space_backend) =
-            ChanneledWriteOnceSpace::new(in_memory_space(&env, config.ttl));
+            ChanneledWriteOnceSpace::new(in_memory_space(&env, config));
         let _space_handle = env.spawn(space_backend.run());
         Ok(Self {
             space: backend(channeled_space, &env, config),
