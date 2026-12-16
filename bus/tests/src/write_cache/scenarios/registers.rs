@@ -455,40 +455,29 @@ mod defs {
     }
 
     #[scenario(sim_only, latency_ms = 1000, zipf = 1.2)]
-    pub async fn run_flush_retains_entry_rewritten_during_latency<F>(fixture: &F) -> Result<()>
+    pub async fn run_flush_handles_duplicate_write_during_latency<F>(fixture: &F) -> Result<()>
     where
         F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
     {
         let env = fixture.get_env();
         env.latency_injector().disable();
-        let target = take_space(fixture, "rewrite").await?;
+        let space = "duplicate during flush";
+        let target = take_space(fixture, space).await?;
         let mut cache = fixture.create_impl();
         let id = cache.create().await?;
-        cache
-            .write(&id, &target, 0, Bytes::from("original"))
-            .await?;
+        let value = Bytes::from("chosen value");
+        cache.write(&id, &target, 0, value.clone()).await?;
         let flusher = fixture.create_impl();
 
         env.latency_injector().enable();
         let flush = flusher.flush(&id, false);
         futures::pin_mut!(flush);
         assert!(futures::poll!(flush.as_mut()).is_pending());
-        cache
-            .write(&id, &target, 0, Bytes::from("rewritten"))
-            .await?;
+        cache.write(&id, &target, 0, value.clone()).await?;
         flush.await?;
         env.latency_injector().disable();
-        assert_eq!(
-            persisted(fixture, "rewrite", 0).await?,
-            Some(Bytes::from("original"))
-        );
-        assert!(
-            matches!(
-                fixture.create_impl().flush(&id, false).await,
-                Err(WriteCacheError::Internal(_))
-            ),
-            "the rewritten entry should still be pending and conflict with the original"
-        );
+        assert_eq!(persisted(fixture, space, 0).await?, Some(value));
+        fixture.create_impl().flush(&id, false).await?;
         Ok(())
     }
 
@@ -526,64 +515,6 @@ mod defs {
         let empty_flush = fixture.create_impl().flush(&id, false).await;
         env.latency_injector().disable();
         empty_flush.context("reclaimed entries must not issue requests during an outage")?;
-        Ok(())
-    }
-
-    #[scenario(sim_only, latency_ms = 1, loss = 1.0)]
-    pub async fn run_flush_keeps_conflicts_without_blocking_or_retrying_successes<F>(
-        fixture: &F,
-    ) -> Result<()>
-    where
-        F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
-    {
-        let env = fixture.get_env();
-        env.latency_injector().disable();
-        let target = take_space(fixture, "partial").await?;
-        let mut cache = fixture.create_impl();
-        let id = cache.create().await?;
-        cache.write(&id, &target, 0, Bytes::from("retry")).await?;
-        cache.write(&id, &target, 1, Bytes::from("persist")).await?;
-        let mut backing = fixture.backing().create_impl();
-        backing
-            .write("partial", 0, None, Bytes::from("conflict"))
-            .await?
-            .context("conflict setup conflicted")?;
-        assert!(matches!(
-            cache.flush(&id, false).await,
-            Err(WriteCacheError::Internal(_))
-        ));
-        assert_eq!(
-            persisted(fixture, "partial", 1).await?,
-            Some(Bytes::from("persist")),
-            "a conflict at address zero must not block address one"
-        );
-        assert!(
-            matches!(
-                fixture.create_impl().flush(&id, false).await,
-                Err(WriteCacheError::Internal(_))
-            ),
-            "a conflicting entry must stay pending"
-        );
-
-        for (address, value) in [(0, "retry"), (1, "changed after reclaim")] {
-            let stored = backing
-                .read("partial", address)
-                .await?
-                .context("entry should exist")?;
-            backing
-                .write("partial", address, Some(stored.version), Bytes::from(value))
-                .await?
-                .context("repair conflicted")?;
-        }
-        fixture
-            .create_impl()
-            .flush(&id, false)
-            .await
-            .context("a reclaimed success must not be retried after its stored value changes")?;
-        env.latency_injector().enable();
-        let empty_flush = fixture.create_impl().flush(&id, false).await;
-        env.latency_injector().disable();
-        empty_flush.context("the repaired entry should also have been reclaimed")?;
         Ok(())
     }
 
@@ -777,10 +708,41 @@ mod defs {
         Ok(())
     }
 
-    /// Expired payloads fail flush without reclaiming the entry, including
-    /// after its fence is replaced and another handle retries it.
+    /// Replacing the fence rejects an old cache even when its payload was already
+    /// written. Persistence does not read the address to accept a lost fence.
+    #[scenario]
+    pub async fn run_cache_flush_rejects_replaced_fence_with_existing_payload<F>(
+        fixture: &F,
+    ) -> Result<()>
+    where
+        F: WriteCacheTestFixture,
+    {
+        let target = take_space(fixture, "already-written").await?;
+        let mut cache = fixture.create_impl();
+        let id = cache.create().await?;
+        let value = Bytes::from("already persisted");
+        cache.write(&id, &target, 0, value.clone()).await?;
+        fixture
+            .backing()
+            .create_impl()
+            .write("already-written", 0, None, value.clone())
+            .await?
+            .context("existing payload setup conflicted")?;
+        take_space(fixture, "already-written").await?;
+        for flusher in [cache, fixture.create_impl()] {
+            assert!(matches!(
+                flusher.flush(&id, false).await,
+                Err(WriteCacheError::AlreadyFenced(_))
+            ));
+        }
+        assert_eq!(persisted(fixture, "already-written", 0).await?, Some(value));
+        Ok(())
+    }
+
+    /// Payload expiry cannot make a pending duplicate fail persistence when its
+    /// retained version still protects the address under the same live fence.
     #[scenario(sim_only, ttl_ms = 100, metadata_keys_without_ttl)]
-    pub async fn run_cache_flush_keeps_entry_after_payload_expiry<F>(fixture: &F) -> Result<()>
+    pub async fn run_cache_flush_reclaims_address_after_payload_expiry<F>(fixture: &F) -> Result<()>
     where
         F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
     {
@@ -800,38 +762,15 @@ mod defs {
             backing.read(space, 0).await,
             Err(ConditionalWriteError::DataExpired(0))
         ));
-        for flusher in [cache, fixture.create_impl()] {
-            let error = flusher
-                .flush(&id, false)
-                .await
-                .expect_err("expired payload must fail flush");
-            let WriteCacheError::Internal(cause) = error else {
-                panic!("expected an internal error, got {error:?}");
-            };
-            assert!(matches!(
-                cause.downcast_ref::<ConditionalWriteError>(),
-                Some(ConditionalWriteError::DataExpired(0))
-            ));
-        }
+        cache.flush(&id, false).await?;
         assert!(matches!(
             backing.read(space, 0).await,
             Err(ConditionalWriteError::DataExpired(0))
         ));
         assert_eq!(backing.tail(space).await?.contiguous_tail, 1);
+        // A reclaimed entry must not be retried, even after its fence changes.
         take_space(fixture, space).await?;
-        // A new handle still sees the pending entry after the fence changes.
-        let error = fixture
-            .create_impl()
-            .flush(&id, false)
-            .await
-            .expect_err("a replaced fence must not reclaim an expired entry");
-        let WriteCacheError::Internal(cause) = error else {
-            panic!("expected an internal error, got {error:?}");
-        };
-        assert!(matches!(
-            cause.downcast_ref::<ConditionalWriteError>(),
-            Some(ConditionalWriteError::DataExpired(0))
-        ));
+        fixture.create_impl().flush(&id, false).await?;
         Ok(())
     }
 
@@ -860,63 +799,29 @@ mod defs {
         Ok(())
     }
 
+    /// A duplicate under the current fence counts as persisted and is reclaimed.
     #[scenario]
-    pub async fn run_cache_flush_checks_existing_values<F: WriteCacheTestFixture>(
+    pub async fn run_cache_flush_reclaims_duplicate_entry<F: WriteCacheTestFixture>(
         fixture: &F,
     ) -> Result<()> {
-        let target = take_space(fixture, "conflict").await?;
+        let space = "duplicate";
+        let target = take_space(fixture, space).await?;
         let mut cache = fixture.create_impl();
         let id = cache.create().await?;
-        cache.write(&id, &target, 0, Bytes::from("same")).await?;
-        cache.write(&id, &target, 1, Bytes::from("cached")).await?;
-        let mut backing = fixture.backing().create_impl();
-        backing
-            .write("conflict", 0, None, Bytes::from("same"))
-            .await?
-            .context("duplicate write conflicted")?;
-        backing
-            .write("conflict", 1, None, Bytes::from("different"))
-            .await?
-            .context("conflicting value write conflicted")?;
-        assert!(matches!(
-            cache.flush(&id, false).await,
-            Err(WriteCacheError::Internal(_))
-        ));
-        assert!(
-            matches!(
-                fixture.create_impl().flush(&id, false).await,
-                Err(WriteCacheError::Internal(_))
-            ),
-            "a conflicting entry must stay pending for a new handle"
-        );
-        assert_eq!(
-            persisted(fixture, "conflict", 0).await?,
-            Some(Bytes::from("same"))
-        );
-        assert_eq!(
-            persisted(fixture, "conflict", 1).await?,
-            Some(Bytes::from("different"))
-        );
-        for (address, value) in [(0, "changed after reclaim"), (1, "cached")] {
-            let stored = backing
-                .read("conflict", address)
-                .await?
-                .context("entry should exist")?;
-            backing
-                .write(
-                    "conflict",
-                    address,
-                    Some(stored.version),
-                    Bytes::from(value),
-                )
-                .await?
-                .context("repair conflicted")?;
-        }
+        let value = Bytes::from("chosen value");
+        cache.write(&id, &target, 0, value.clone()).await?;
         fixture
+            .backing()
             .create_impl()
-            .flush(&id, false)
-            .await
-            .context("a duplicate success must have been reclaimed before the retry")?;
+            .write(space, 0, None, value.clone())
+            .await?
+            .context("duplicate setup conflicted")?;
+
+        cache.flush(&id, false).await?;
+        assert_eq!(persisted(fixture, space, 0).await?, Some(value));
+        // A pending duplicate would be rejected after the fence changes.
+        take_space(fixture, space).await?;
+        fixture.create_impl().flush(&id, false).await?;
         Ok(())
     }
 }

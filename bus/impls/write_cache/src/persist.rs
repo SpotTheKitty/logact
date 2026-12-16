@@ -61,7 +61,9 @@ where
     .collect()
 }
 
-/// An address already holding `value` counts as persisted.
+/// An occupied address under the same fence counts as persisted. The cache
+/// contract requires callers to choose one value per cache instance, space, and
+/// address, so persistence does not read or compare the stored payload.
 async fn persist<C: FencedConditionalWriteSpace + Clone>(
     backing: &C,
     space_id: &str,
@@ -71,21 +73,13 @@ async fn persist<C: FencedConditionalWriteSpace + Clone>(
 ) -> WriteCacheResult<()> {
     let written = backing
         .clone()
-        .write_fenced(space_id, address, None, value.clone(), fence_version)
+        .write_fenced(space_id, address, None, value, fence_version)
         .await
         .map_err(map_error)?;
     match written {
-        FencedWriteOutcome::Written(_) => return Ok(()),
-        FencedWriteOutcome::FenceMismatch | FencedWriteOutcome::AddressConflict => {}
-    }
-    match backing.read(space_id, address).await {
-        Ok(Some(stored)) if stored.value == value => Ok(()),
-        Ok(Some(_)) => Err(WriteCacheError::Internal(anyhow!(
-            "{space_id} address {address} holds a different value than the cached entry"
-        ))),
-        Ok(None) => Err(WriteCacheError::AlreadyFenced(anyhow!(
+        FencedWriteOutcome::Written(_) | FencedWriteOutcome::AddressConflict => Ok(()),
+        FencedWriteOutcome::FenceMismatch => Err(WriteCacheError::AlreadyFenced(anyhow!(
             "the fence of {space_id} was replaced before address {address} was persisted"
         ))),
-        Err(error) => Err(map_error(error)),
     }
 }

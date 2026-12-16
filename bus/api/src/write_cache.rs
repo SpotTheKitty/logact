@@ -99,6 +99,10 @@ pub trait WriteCache {
     /// entry was persisted, and with [`WriteCacheError::NotFound`] if the
     /// cache has no record of `id`.
     ///
+    /// An occupied backing address under the same fence counts as persisted
+    /// without reading its payload, relying on the application's chosen-value
+    /// invariant. A fence mismatch fails even if that address is already written.
+    ///
     /// With `seal`, first refuse entries of `id` from now on with
     /// [`WriteCacheError::Sealed`]; sealing is permanent and repeating it is
     /// harmless. Before replacing the fence, a writer taking over seals the
