@@ -37,8 +37,10 @@
 //! `conformance::TestConfig` whose writes expire after the given positive number of
 //! milliseconds. A fixture that does not support TTL rejects it; omitting `ttl_ms`
 //! preserves the fixture's normal construction. Like `seed`, `ttl_ms` requires
-//! `sim_only`. Adding `metadata_keys_without_ttl` models permanent storage metadata
-//! (versions and fences), while payloads still expire. It also requires `sim_only`.
+//! `sim_only`. `metadata_keys_without_ttl = true` / `false` overrides the
+//! storage fixture's metadata retention setting while payloads still expire.
+//! Omission uses the fixture's default; the bare marker means true.
+//! This override also requires `sim_only`.
 //!
 //! `#[scenario(sim_only, latency_ms = 10, loss = 0.01)]` builds the fixture with a
 //! `conformance::LatencyConfig`: every request and response through a bottom-most
@@ -87,6 +89,7 @@ use quote::quote;
 use syn::Ident;
 use syn::Item;
 use syn::ItemMod;
+use syn::LitBool;
 use syn::LitFloat;
 use syn::LitInt;
 use syn::Meta;
@@ -130,7 +133,7 @@ fn parse_probability(input: ParseStream, key: &str) -> syn::Result<LitFloat> {
 #[derive(Default)]
 struct ConfigArgs {
     ttl_ms: Option<LitInt>,
-    metadata_keys_without_ttl: bool,
+    metadata_keys_without_ttl: Option<LitBool>,
     latency_ms: Option<LitInt>,
     loss: Option<LitFloat>,
     zipf: Option<LitFloat>,
@@ -170,7 +173,12 @@ impl ConfigArgs {
             }
             self.max_iterations = Some(max_iterations);
         } else if key == "metadata_keys_without_ttl" {
-            self.metadata_keys_without_ttl = true;
+            self.metadata_keys_without_ttl = Some(if input.peek(Token![=]) {
+                input.parse::<Token![=]>()?;
+                input.parse()?
+            } else {
+                LitBool::new(true, key.span())
+            });
         } else if key == "retry" {
             self.retry = true;
         } else {
@@ -180,7 +188,7 @@ impl ConfigArgs {
     }
 
     fn validate(&self, input: ParseStream, envs: &Ident) -> syn::Result<()> {
-        if self.metadata_keys_without_ttl && envs != "sim_only" {
+        if self.metadata_keys_without_ttl.is_some() && envs != "sim_only" {
             return Err(input.error("`metadata_keys_without_ttl` requires `sim_only`"));
         }
         if self.ttl_ms.is_some() && envs != "sim_only" {
@@ -212,7 +220,7 @@ impl ConfigArgs {
             && self.sticky.is_none()
             && self.max_iterations.is_none()
             && !self.retry
-            && !self.metadata_keys_without_ttl
+            && self.metadata_keys_without_ttl.is_none()
         {
             return None;
         }
@@ -247,7 +255,10 @@ impl ConfigArgs {
             }
         };
         let retry = self.retry;
-        let metadata_keys_without_ttl = self.metadata_keys_without_ttl;
+        let metadata_keys_without_ttl = match &self.metadata_keys_without_ttl {
+            Some(enabled) => some(quote! { #enabled }),
+            None => quote! { ::core::option::Option::None },
+        };
         let sticky = match &self.sticky {
             Some(sticky) => some(quote! { #sticky }),
             None => quote! { ::core::option::Option::None },
@@ -636,28 +647,31 @@ mod tests {
 
     #[test]
     fn parses_metadata_retention() {
-        let args =
-            syn::parse_str::<ScenarioArgs>("sim_only, ttl_ms = 100, metadata_keys_without_ttl")
-                .unwrap();
-        assert!(args.config.metadata_keys_without_ttl);
-        assert!(args.config.test_config().is_some());
-        assert!(
-            !syn::parse_str::<ScenarioArgs>("sim_only, ttl_ms = 100")
-                .unwrap()
-                .config
-                .metadata_keys_without_ttl
-        );
-        assert!(
-            syn::parse_str::<ScenarioForArgs>(
-                "Fixture, suffix = retained, sim_only, ttl_ms = 100, metadata_keys_without_ttl",
-            )
-            .unwrap()
-            .config
-            .metadata_keys_without_ttl
-        );
+        let omitted = syn::parse_str::<ScenarioArgs>("sim_only, ttl_ms = 100").unwrap();
+        assert!(omitted.config.metadata_keys_without_ttl.is_none());
+        for (input, expected) in [
+            ("sim_only, metadata_keys_without_ttl", true),
+            ("sim_only, metadata_keys_without_ttl = true", true),
+            ("sim_only, metadata_keys_without_ttl = false", false),
+        ] {
+            let args = syn::parse_str::<ScenarioArgs>(input).unwrap();
+            assert!(args.config.test_config().is_some());
+            assert_eq!(
+                args.config.metadata_keys_without_ttl.unwrap().value,
+                expected
+            );
+        }
+        let pinned = syn::parse_str::<ScenarioForArgs>(
+            "Fixture, suffix = legacy, sim_only, metadata_keys_without_ttl = false",
+        )
+        .unwrap();
+        assert!(!pinned.config.metadata_keys_without_ttl.unwrap().value);
         for input in [
             "metadata_keys_without_ttl",
-            "int_only, metadata_keys_without_ttl",
+            "metadata_keys_without_ttl = false",
+            "int_only, metadata_keys_without_ttl = true",
+            "sim_only, metadata_keys_without_ttl = 1",
+            "sim_only, metadata_keys_without_ttl = invalid",
         ] {
             assert!(syn::parse_str::<ScenarioArgs>(input).is_err());
         }

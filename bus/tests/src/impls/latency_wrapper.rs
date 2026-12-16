@@ -213,7 +213,7 @@ impl<T: FencedConditionalWriteSpace + Clone + 'static> FencedConditionalWriteSpa
         .unwrap_or_else(conditional_write_timeout)
     }
 
-    /// Like ZippyDB and SQLite, finds out why the address rejected a write by
+    /// Finds out why the address rejected a write by
     /// reading the fence slot in a separate request afterwards. If another
     /// writer replaces the fence in between, the write comes back as
     /// `FenceMismatch`.

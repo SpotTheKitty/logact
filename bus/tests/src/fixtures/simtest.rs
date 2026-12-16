@@ -526,8 +526,8 @@ impl<F: ConformanceFixture, M> ConformanceFixture for FaultFixture<F, M> {
 pub type BusSimpleMemory = FaultInjectingFixture<SimpleMemoryFixture>;
 pub type BusChanneledSvc = FaultInjectingFixture<ChanneledSvcFixture<SimpleMemoryFixture>>;
 pub type BusChained = FaultInjectingFixture<ChainedAgentBusFixture>;
-/// The AgentBus each production server builds over ZippyDB, with an in-memory
-/// conditional-write space in place of ZippyDB: a `channeled_svc`
+/// The AgentBus each production server builds over durable storage, modeled
+/// with an in-memory conditional-write space: a `channeled_svc`
 /// `ChanneledAgentBus` over `WriteOnceAgentBusV2` with `WindowedSequencer` over a [`SpaceProductionShape`]. Each `create_impl` is a
 /// separate server's stack; only the space is shared. Latency is injected at the
 /// space, and `retry` retries above the adapter. The observability wrappers

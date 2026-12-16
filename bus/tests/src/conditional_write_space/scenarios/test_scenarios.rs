@@ -893,40 +893,36 @@ mod defs {
         Ok(())
     }
 
-    /// The fence slot expires a TTL after it was written, like any entry, even
-    /// while a writer is using it, and then rejects that writer's fenced writes.
-    #[scenario(sim_only, ttl_ms = 100)]
-    pub async fn run_test_fence_expires_while_in_use<F>(fixture: &F) -> Result<()>
+    /// The fence's version and metadata-only payload survive entry TTLs.
+    #[scenario(sim_only, ttl_ms = 100, metadata_keys_without_ttl = true)]
+    pub async fn run_test_fence_survives_payload_expiry<F>(fixture: &F) -> Result<()>
     where
         F: ConditionalWriteSpaceTestFixture<Env = Simulator, Impl: FencedConditionalWriteSpace>,
     {
         let env = fixture.get_env();
-        let mut client = fixture.create_impl();
-        let fence = write_fence(&mut client, DEFAULT_SPACE, None, "lease-a").await?;
-        env.sleep(Duration::from_millis(60)).await;
-        assert!(
-            matches!(
-                client
-                    .write_fenced(DEFAULT_SPACE, 0, None, Bytes::from("data"), &fence.version)
-                    .await?,
-                FencedWriteOutcome::Written(_)
-            ),
-            "a fenced write within the TTL should find the fence live"
-        );
-
-        env.sleep(Duration::from_millis(60)).await;
-        assert_eq!(
-            client.read_fence(DEFAULT_SPACE).await?,
-            None,
-            "the fence should expire a TTL after it was written, despite the fenced write"
-        );
-        assert_eq!(
-            client
-                .write_fenced(DEFAULT_SPACE, 1, None, Bytes::from("data"), &fence.version)
+        let mut writer = fixture.create_impl();
+        let fence = write_fence(&mut writer, DEFAULT_SPACE, None, "lease-a").await?;
+        assert!(matches!(
+            writer
+                .write_fenced(DEFAULT_SPACE, 0, None, Bytes::from("data"), &fence.version,)
                 .await?,
-            FencedWriteOutcome::FenceMismatch,
-            "an expired fence must reject the write"
-        );
+            FencedWriteOutcome::Written(_)
+        ));
+        env.sleep(Duration::from_millis(120)).await;
+        let mut fresh = fixture.create_impl();
+        assert_eq!(fresh.read_fence(DEFAULT_SPACE).await?, Some(fence.clone()));
+        assert!(matches!(
+            fresh
+                .write_fenced(
+                    DEFAULT_SPACE,
+                    1,
+                    None,
+                    Bytes::from("after expiry"),
+                    &fence.version,
+                )
+                .await?,
+            FencedWriteOutcome::Written(_)
+        ));
         Ok(())
     }
 

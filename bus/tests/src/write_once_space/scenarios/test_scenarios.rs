@@ -250,12 +250,18 @@ mod defs {
 
     /// Expired writes read as empty and can be rewritten, while live ones still
     /// conflict. Tail can find an expired address within the configured window.
-    #[scenario(sim_only, ttl_ms = 100)]
+    // Keep legacy version-expiry coverage on backing-only writers during rollout.
+    #[scenario_for(agentbus_tests::write_once_space::fixtures::simtest::InMemoryWriteOnceSpaceFixture, suffix = wos_in_memory, sim_only, ttl_ms = 100, metadata_keys_without_ttl = false)]
+    #[scenario_for(agentbus_tests::write_once_space::fixtures::WriteOnceAdapterFixture<agentbus_tests::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture>, suffix = wos_in_memory_adapter, sim_only, ttl_ms = 100, metadata_keys_without_ttl = false)]
+    #[scenario_for(agentbus_tests::write_once_space::fixtures::simtest::CachingWriteOnceSpaceFixture, suffix = wos_caching, sim_only, ttl_ms = 100, metadata_keys_without_ttl = false)]
+    #[scenario_for(agentbus_tests::write_once_space::fixtures::simtest::ChanneledWriteOnceSpaceFixture, suffix = wos_channeled, sim_only, ttl_ms = 100, metadata_keys_without_ttl = false)]
+    #[scenario_for(agentbus_tests::write_once_space::fixtures::simtest::SpaceProductionShape, suffix = wos_production_shape, sim_only, ttl_ms = 100, metadata_keys_without_ttl = false)]
     pub async fn run_test_ttl_expiry<F>(fixture: &F) -> Result<()>
     where
         F: WriteOnceSpaceTestFixture<Env = Simulator>,
     {
         let env = fixture.get_env();
+        assert!(!env.feature_flags().enable_metadata_keys_without_ttl);
         let mut space = fixture.create_impl();
         for address in 0..3 {
             space
@@ -299,6 +305,7 @@ mod defs {
         F: WriteOnceSpaceTestFixture<Env = Simulator>,
     {
         let env = fixture.get_env();
+        assert!(env.feature_flags().enable_metadata_keys_without_ttl);
         let mut writer = fixture.create_impl();
         for address in 0..3 {
             writer

@@ -9,6 +9,8 @@
 
 use std::rc::Rc;
 
+use agentbus_api::Environment;
+use agentbus_api::FeatureFlags;
 use agentbus_conditional_write_space::InMemoryConditionalWriteSpace;
 use anyhow::Result;
 use conformance::ConformanceFixture;
@@ -45,13 +47,18 @@ impl SimulatorFixture for InMemoryConditionalWriteSpaceFixture {
 
     fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
         let env = Rc::new(simulator);
+        // Metadata survives unless the scenario explicitly requests expiry.
+        env.set_feature_flags(FeatureFlags {
+            enable_metadata_keys_without_ttl: config.metadata_keys_without_ttl.unwrap_or(true),
+            ..env.feature_flags()
+        });
         let space = match config.ttl {
             Some(ttl) => {
                 InMemoryConditionalWriteSpace::with_ttl(env.clone(), ttl, TEST_WINDOW_SIZE)
             }
             None => InMemoryConditionalWriteSpace::new(env.clone(), TEST_WINDOW_SIZE),
         }
-        .with_metadata_keys_without_ttl(config.metadata_keys_without_ttl);
+        .with_metadata_keys_without_ttl(env.feature_flags().enable_metadata_keys_without_ttl);
         Ok(Self {
             space: LatencyWrapper::new(space, env.clone()),
             env,

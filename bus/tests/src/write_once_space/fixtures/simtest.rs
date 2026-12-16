@@ -10,6 +10,8 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use agentbus_api::Environment;
+use agentbus_api::FeatureFlags;
 use agentbus_api::WriteOnceSpace;
 use agentbus_conditional_write_space::FlaggedWriteOnceSpace;
 use agentbus_writeonce::CachingWriteOnceSpace;
@@ -64,11 +66,16 @@ impl ConformanceFixture for InMemoryWriteOnceSpaceFixture {
 
 /// In-memory storage whose writes expire after `ttl`, if set.
 fn in_memory_space(env: &Rc<Simulator>, config: &TestConfig) -> InMemoryWriteOnceSpace {
+    // Metadata survives unless the scenario explicitly requests expiry.
+    env.set_feature_flags(FeatureFlags {
+        enable_metadata_keys_without_ttl: config.metadata_keys_without_ttl.unwrap_or(true),
+        ..env.feature_flags()
+    });
     match config.ttl {
         Some(ttl) => InMemoryWriteOnceSpace::with_ttl(env.clone(), ttl, TEST_WINDOW_SIZE),
         None => InMemoryWriteOnceSpace::new(TEST_WINDOW_SIZE),
     }
-    .with_metadata_keys_without_ttl(config.metadata_keys_without_ttl)
+    .with_metadata_keys_without_ttl(env.feature_flags().enable_metadata_keys_without_ttl)
 }
 
 impl SimulatorFixture for InMemoryWriteOnceSpaceFixture {
@@ -149,8 +156,8 @@ where
     }
 }
 
-/// The write-once space each production server builds over ZippyDB, with an
-/// in-memory conditional-write space in place of ZippyDB: `CachingWriteOnceSpace`,
+/// The write-once space each production server builds over durable storage,
+/// modeled with an in-memory conditional-write space: `CachingWriteOnceSpace`,
 /// with production's default limits, over `WriteOnceSpaceAdapter` over that
 /// space. Each `create_impl` is a separate server's cache; only the space is
 /// shared.
