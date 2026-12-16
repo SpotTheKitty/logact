@@ -11,17 +11,13 @@ use agentbus_api::Environment;
 use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::WriteCache;
-use agentbus_api::WriteCacheId;
-use agentbus_api::WriteFence;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
-use anyhow::Context as _;
-use anyhow::anyhow;
-use prost::Message as _;
 
 use super::view::CacheInstance;
-use super::view::OwnedView;
 use super::view::View;
+use super::view::ViewReader;
+use super::view::ViewWriter;
 use crate::storage_proto;
 use crate::storage_proto::CacheConfig;
 use crate::storage_proto::ViewConfig;
@@ -36,7 +32,7 @@ pub struct ViewFactory<W> {
 }
 
 impl<W> ViewFactory<W> {
-    /// Uses `cache_config_for` to select a cache for each new owned view.
+    /// Uses `cache_config_for` to select a cache when installing a new fence.
     pub fn new(
         cache_factory: impl Fn(&CacheConfig) -> anyhow::Result<W> + 'static,
         cache_config_for: impl Fn(&str) -> Option<CacheConfig> + 'static,
@@ -54,65 +50,59 @@ impl<W> ViewFactory<W> {
 }
 
 impl<W: WriteCache> ViewFactory<W> {
-    /// Creates a view of an observed fence, including its existing cache instance.
-    pub fn create_view<C: FencedConditionalWriteSpace>(
+    pub(super) fn create_view_reader<C: FencedConditionalWriteSpace>(
         &self,
         backing_cws: Rc<C>,
         space_id: Rc<str>,
-        fence: &WriteFence,
-    ) -> WriteOnceResult<View<C, W>> {
-        let view_config = ViewConfig::decode(fence.value.as_ref())
-            .context("invalid writer fence")
-            .map_err(WriteOnceError::InternalError)?;
-        let cache_instance = if let Some(instance) = view_config.cache_instance {
-            let config = instance.config.ok_or_else(|| {
-                WriteOnceError::InternalError(anyhow!("writer fence is missing its cache config"))
-            })?;
-            Some(Rc::new(CacheInstance {
-                write_cache: self
-                    .cache_handle(&config)
-                    .map_err(WriteOnceError::InternalError)?,
-                id: WriteCacheId(instance.id),
-            }))
-        } else {
-            None
+        view: View,
+    ) -> WriteOnceResult<ViewReader<C, W>> {
+        let cache_instance = match &view {
+            View::BackingOnly(_) => None,
+            View::CacheBacked {
+                cache_id,
+                cache_config,
+                ..
+            } => {
+                let write_cache = self
+                    .cache_handle(cache_config)
+                    .map_err(WriteOnceError::InternalError)?;
+                Some(Rc::new(CacheInstance {
+                    write_cache,
+                    id: cache_id.clone(),
+                }))
+            }
         };
-        Ok(View::new(
-            backing_cws,
-            space_id,
-            fence.version.clone(),
-            cache_instance,
-        ))
+        Ok(ViewReader::new(backing_cws, space_id, view, cache_instance))
     }
 
-    /// Creates an owned view after installing its fence through `install_fence`.
+    /// Creates a view writer after installing its fence through `install_fence`.
     /// Returns `None` if the fence write loses the race.
-    pub(super) async fn create_owned_view<C: FencedConditionalWriteSpace + Clone, E: Environment>(
+    pub(super) async fn create_view_writer<C: FencedConditionalWriteSpace + Clone, E: Environment>(
         &self,
         backing_cws: &C,
         space_id: Rc<str>,
         environment: Rc<E>,
-        install_fence: impl AsyncFnOnce(ViewConfig) -> WriteOnceResult<Option<FenceVersion>>,
-    ) -> WriteOnceResult<Option<OwnedView<C, W, E>>>
+        install_fence: impl AsyncFnOnce(&ViewConfig) -> WriteOnceResult<Option<FenceVersion>>,
+    ) -> WriteOnceResult<Option<ViewWriter<C, W, E>>>
     where
         W: 'static,
     {
         let (cache_instance, view_config) = self.create_cache(&space_id).await;
         // A fence write that returns an error may have installed a fence
         // naming this cache. Reclaim the cache only after a definite loss.
-        let Some(fence_version) = install_fence(view_config).await? else {
+        let Some(fence_version) = install_fence(&view_config).await? else {
             if let Some(cache) = cache_instance {
                 environment.spawn_local(async move { cache.delete().await });
             }
             return Ok(None);
         };
-        let view = View::new(
+        let reader = ViewReader::new(
             Rc::new(backing_cws.clone()),
             space_id,
-            fence_version,
+            View::from_config(fence_version, view_config)?,
             cache_instance.map(Rc::new),
         );
-        Ok(Some(OwnedView::new(view, environment).await?))
+        Ok(Some(ViewWriter::new(reader, environment).await?))
     }
 
     async fn create_cache(&self, space_id: &str) -> (Option<CacheInstance<W>>, ViewConfig) {
