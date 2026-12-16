@@ -20,7 +20,7 @@ clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "
 futures = { version = "0.3.34", features = ["async-await", "compat"] }
 llm-voter-proto-rust = { path = "../voters/llm/proto" }
 rule-based-voter-proto-rust = { path = "../voters/rule-based/proto" }
-serde = { version = "1.0.229", features = ["derive", "rc"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 signal-hook = "0.4.6"
 signal-hook-tokio = { version = "0.4.0", features = ["futures-v0_3"] }
 thiserror = "2.0.21"
