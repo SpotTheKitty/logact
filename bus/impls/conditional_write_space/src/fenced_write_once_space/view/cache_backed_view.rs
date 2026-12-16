@@ -342,13 +342,26 @@ impl WriteResponses {
         let Some(reply) = self.reply.take() else {
             return;
         };
+        // This slot was empty at takeover, and every attempt under this
+        // fence uses the same reserved bytes.
         let outcome = match (&self.cache, &self.backing) {
-            // This slot was empty at takeover. Every write to it under
-            // this fence uses the reserved bytes, so an address conflict
-            // means backing storage holds those bytes.
+            (
+                Some(Err(WriteCacheError::Sealed | WriteCacheError::NotFound)),
+                Some(Ok(FencedWriteOutcome::Written(_) | FencedWriteOutcome::AddressConflict)),
+            ) => {
+                // The view allows only one value at this address. The cache
+                // may have flushed it before the direct backing write, so a
+                // same-fence AddressConflict confirms the value is stored.
+                //
+                // A takeover has sealed or reclaimed this cache. Drop the
+                // view so the next write goes through takeover.
+                self.window_state.borrow_mut().mark_stored(self.address);
+                WriteOutcome::Invalidate(Ok(()))
+            }
             (Some(Ok(())), _)
             | (_, Some(Ok(FencedWriteOutcome::Written(_) | FencedWriteOutcome::AddressConflict))) =>
             {
+                // The AddressConflict reasoning above applies here too.
                 self.window_state.borrow_mut().mark_stored(self.address);
                 WriteOutcome::Complete(Ok(()))
             }
