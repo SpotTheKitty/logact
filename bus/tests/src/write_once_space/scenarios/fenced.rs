@@ -41,7 +41,7 @@ mod defs {
         let (mut first, mut second) = (fixture.create_impl(), fixture.create_impl());
         first.write("bus", 0, Bytes::from("first")).await?;
         second.write("bus", 1, Bytes::from("second")).await?;
-        first.write("bus", 2, Bytes::from("first again")).await?;
+        write_exclusive(&mut first, 2, Bytes::from("first again")).await?;
         let elapsed = env
             .with_clock(|clock| clock.monotonic_time())
             .duration_since(started);
@@ -67,7 +67,7 @@ mod defs {
         let mut other = fixture.create_impl();
         writer.write("bus", 0, Bytes::from("a")).await?;
         other.write("bus", 1, Bytes::from("x")).await?;
-        sibling.write("bus", 2, Bytes::from("b")).await?;
+        write_exclusive(&mut sibling, 2, Bytes::from("b")).await?;
         writer.write("bus", 3, Bytes::from("c")).await?;
         for (address, value) in [(0, "a"), (1, "x"), (2, "b"), (3, "c")] {
             ensure!(other.read("bus", address).await? == Some(Bytes::from(value)));
@@ -76,8 +76,8 @@ mod defs {
     }
 
     /// Two writers write alternate addresses of one space at the same time, so
-    /// each keeps taking the fence from the other. Both finish, and the only
-    /// error either sees is the retryable one from giving up.
+    /// each keeps taking the fence from the other. Both finish even if a
+    /// takeover interrupts a write.
     #[scenario(sim_only, latency_ms = 20)]
     pub async fn run_contending_writers_both_finish<F>(fixture: &F) -> Result<()>
     where
@@ -90,14 +90,9 @@ mod defs {
         let write = async |space: &mut F::Impl, addresses: Range<u64>, parity: u64| {
             for address in addresses.filter(|address| address % 2 == parity) {
                 let value = Bytes::from(address.to_string());
-                while let Err(error) = space.write("bus", address, value.clone()).await {
-                    ensure!(
-                        matches!(error, WriteOnceError::BackendUnavailable(_)),
-                        "unexpected error writing {address}: {error:?}"
-                    );
-                }
+                write_exclusive(space, address, value).await?;
             }
-            Ok(())
+            anyhow::Ok(())
         };
         // The writers can overlap within a window. Finish both halves before
         // advancing so a fast writer cannot leave a hole below the next window.
@@ -122,6 +117,36 @@ mod defs {
         loop {
             match operation().await {
                 Err(WriteOnceError::BackendUnavailable(_)) => {}
+                result => return result,
+            }
+        }
+    }
+
+    // These writers have an address to themselves. Retry the same value after
+    // an ambiguous reply and verify the bytes if the retry finds it occupied.
+    async fn write_exclusive(
+        space: &mut impl WriteOnceSpace,
+        address: u64,
+        value: Bytes,
+    ) -> WriteOnceResult<()> {
+        let mut ambiguous = false;
+        loop {
+            let result =
+                until_available(async || space.write("bus", address, value.clone()).await).await;
+            match result {
+                Err(WriteOnceError::AmbiguousWrite(uncertain)) if uncertain == address => {
+                    ambiguous = true;
+                }
+                Err(WriteOnceError::AddressAlreadyExists(occupied))
+                    if ambiguous && occupied == address =>
+                {
+                    let stored = until_available(async || space.read("bus", address).await).await?;
+                    return if stored == Some(value) {
+                        Ok(())
+                    } else {
+                        result
+                    };
+                }
                 result => return result,
             }
         }
@@ -180,8 +205,9 @@ mod defs {
 
     /// Writers race to write the same addresses of one space, some of which
     /// already hold a value. Every address keeps its first value: writes to an
-    /// occupied address report `AddressAlreadyExists`, and exactly one write to
-    /// each free address succeeds.
+    /// occupied address leave it unchanged. At most one writer can get a
+    /// success reply for each free address. If none does, the stored value
+    /// must come from a write with an ambiguous reply.
     #[scenario(sim_only, latency_ms = 20)]
     pub async fn run_each_address_keeps_its_first_value_under_contention<F>(
         fixture: &F,
@@ -202,6 +228,7 @@ mod defs {
             let mut space = fixture.create_impl();
             async move {
                 let mut won = Vec::new();
+                let mut ambiguous = Vec::new();
                 for address in 0..ADDRESSES {
                     let value = Bytes::from(format!("{writer}:{address}"));
                     match until_available(async || space.write("bus", address, value.clone()).await)
@@ -209,10 +236,13 @@ mod defs {
                     {
                         Ok(()) => won.push(address),
                         Err(WriteOnceError::AddressAlreadyExists(_)) => {}
+                        Err(WriteOnceError::AmbiguousWrite(uncertain)) if uncertain == address => {
+                            ambiguous.push(address);
+                        }
                         Err(error) => anyhow::bail!("writer {writer} writing {address}: {error:?}"),
                     }
                 }
-                Ok((writer, won))
+                Ok((writer, won, ambiguous))
             }
         });
         let winners: Vec<_> = stream::iter(writes)
@@ -224,39 +254,49 @@ mod defs {
         for address in 0..ADDRESSES {
             let won_by: Vec<u64> = winners
                 .iter()
-                .filter(|(_, won)| won.contains(&address))
-                .map(|(writer, _)| *writer)
+                .filter(|(_, won, _)| won.contains(&address))
+                .map(|(writer, _, _)| *writer)
                 .collect();
+            let stored = reader.read("bus", address).await?;
             let expected = match won_by.as_slice() {
                 [] if address < OCCUPIED => format!("first:{address}"),
                 [writer] if address >= OCCUPIED => format!("{writer}:{address}"),
+                [] => {
+                    ensure!(
+                        winners.iter().any(|(writer, _, ambiguous)| {
+                            ambiguous.contains(&address)
+                                && stored == Some(Bytes::from(format!("{writer}:{address}")))
+                        }),
+                        "no successful or ambiguous write explains {stored:?} at {address}"
+                    );
+                    continue;
+                }
                 _ => anyhow::bail!("writes to {address} succeeded for writers {won_by:?}"),
             };
-            ensure!(reader.read("bus", address).await? == Some(Bytes::from(expected)));
+            ensure!(stored == Some(Bytes::from(expected)));
         }
         Ok(())
     }
 
     /// Two writers take a space from each other on every write while a reader
-    /// keeps querying it. Every write acknowledged before a `read` or `tail`
-    /// starts is visible to it.
+    /// keeps querying it. Every write acknowledged or read back before a
+    /// `read` or `tail` starts is visible to it.
     #[scenario(sim_only, latency_ms = 20)]
     pub async fn run_reads_see_acknowledged_writes_during_takeovers<F>(fixture: &F) -> Result<()>
     where
         F: WriteOnceSpaceTestFixture<Env = Simulator>,
     {
         const ADDRESSES: u64 = 16;
-        let acknowledged = Rc::new(Cell::new(0));
+        let confirmed = Rc::new(Cell::new(0));
         let writes = {
-            let acknowledged = acknowledged.clone();
+            let confirmed = confirmed.clone();
             let mut writers = [fixture.create_impl(), fixture.create_impl()];
             async move {
                 for address in 0..ADDRESSES {
                     let writer = &mut writers[(address % 2) as usize];
                     let value = Bytes::from(address.to_string());
-                    until_available(async || writer.write("bus", address, value.clone()).await)
-                        .await?;
-                    acknowledged.set(address + 1);
+                    write_exclusive(writer, address, value).await?;
+                    confirmed.set(address + 1);
                 }
                 anyhow::Ok(())
             }
@@ -264,14 +304,14 @@ mod defs {
         let reads = {
             let reader = fixture.create_impl();
             async move {
-                while acknowledged.get() < ADDRESSES {
-                    let seen = acknowledged.get();
+                while confirmed.get() < ADDRESSES {
+                    let seen = confirmed.get();
                     if let Some(last) = seen.checked_sub(1) {
                         let value =
                             until_available(async || reader.read("bus", last).await).await?;
                         ensure!(
                             value == Some(Bytes::from(last.to_string())),
-                            "a read of acknowledged address {last} returned {value:?}"
+                            "a read of confirmed address {last} returned {value:?}"
                         );
                     }
                     let tail = until_available(async || reader.tail("bus").await)
@@ -279,15 +319,14 @@ mod defs {
                         .contiguous_tail;
                     ensure!(
                         tail >= seen,
-                        "tail {tail} is behind {seen} acknowledged writes"
+                        "tail {tail} is behind {seen} confirmed writes"
                     );
                 }
                 Ok(())
             }
         };
-        let (written, read) = futures::future::join(writes, reads).await;
-        written?;
-        read
+        futures::try_join!(writes, reads)?;
+        Ok(())
     }
 
     /// With a fence TTL shorter than the network latency, every fence expires
