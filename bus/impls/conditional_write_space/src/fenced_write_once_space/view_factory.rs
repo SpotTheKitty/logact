@@ -87,13 +87,13 @@ impl<W: WriteCache> ViewFactory<W> {
 
     /// Creates an owned view after installing its fence through `install_fence`.
     /// Returns `None` if the fence write loses the race.
-    pub(super) async fn create_owned_view<C: FencedConditionalWriteSpace + Clone>(
+    pub(super) async fn create_owned_view<C: FencedConditionalWriteSpace + Clone, E: Environment>(
         &self,
         backing_cws: &C,
         space_id: Rc<str>,
-        environment: &impl Environment,
+        environment: Rc<E>,
         install_fence: impl AsyncFnOnce(ViewConfig) -> WriteOnceResult<Option<FenceVersion>>,
-    ) -> WriteOnceResult<Option<OwnedView<C, W>>>
+    ) -> WriteOnceResult<Option<OwnedView<C, W, E>>>
     where
         W: 'static,
     {
@@ -112,7 +112,7 @@ impl<W: WriteCache> ViewFactory<W> {
             fence_version,
             cache_instance.map(Rc::new),
         );
-        Ok(Some(OwnedView::new(view)))
+        Ok(Some(OwnedView::new(view, environment).await?))
     }
 
     async fn create_cache(&self, space_id: &str) -> (Option<CacheInstance<W>>, ViewConfig) {

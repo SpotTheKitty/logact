@@ -30,9 +30,10 @@ mod view;
 mod view_factory;
 
 use self::view::OwnedView;
+use self::view::QueryOutcome;
 use self::view::View;
-use self::view::ViewOutcome;
 use self::view::ViewType;
+use self::view::WriteOutcome;
 pub use self::view_factory::ViewFactory;
 
 const MAX_CACHED_SPACES: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
@@ -41,8 +42,8 @@ const MAX_CACHED_SPACES: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
 pub const MAX_ATTEMPTS: usize = 3;
 
 /// Each space's mutex serializes view installation and invalidation.
-type ViewSlot<C, W> = Rc<LocalMutex<Option<ViewType<C, W>>>>;
-type Views<C, W> = LruCache<String, ViewSlot<C, W>>;
+type ViewSlot<C, W, E> = Rc<LocalMutex<Option<ViewType<C, W, E>>>>;
+type Views<C, W, E> = LruCache<String, ViewSlot<C, W, E>>;
 
 /// A write-once space with one view per bus, identified by its fence version.
 ///
@@ -50,8 +51,6 @@ type Views<C, W> = LruCache<String, ViewSlot<C, W>>;
 /// their fence. Read and tail reuse an installed view, observe the
 /// current fence, or install the first fence. They validate it after querying.
 /// Operations retry up to [`MAX_ATTEMPTS`] times on a fence change.
-///
-/// A write returns success after backing storage confirms the insert.
 ///
 /// Clones share their views. Separately constructed writers can take the fence
 /// from each other, so route operations for a space to the same writer. The
@@ -63,7 +62,7 @@ pub struct FencedWriteOnceSpace<C, W, E> {
     backing_cws: Rc<C>,
     view_factory: Rc<ViewFactory<W>>,
     environment: Rc<E>,
-    views: Rc<RefCell<Views<C, W>>>,
+    views: Rc<RefCell<Views<C, W, E>>>,
 }
 
 impl<C: Clone, W, E> Clone for FencedWriteOnceSpace<C, W, E> {
@@ -87,11 +86,11 @@ impl<C, W, E> FencedWriteOnceSpace<C, W, E> {
         }
     }
 
-    fn view_slot(&self, space_id: &str) -> Option<ViewSlot<C, W>> {
+    fn view_slot(&self, space_id: &str) -> Option<ViewSlot<C, W, E>> {
         self.views.borrow_mut().get(space_id).cloned()
     }
 
-    fn get_or_insert_view_slot(&self, space_id: &str) -> ViewSlot<C, W> {
+    fn get_or_insert_view_slot(&self, space_id: &str) -> ViewSlot<C, W, E> {
         self.views
             .borrow_mut()
             .get_or_insert(space_id.to_owned(), || Rc::new(LocalMutex::new(None, true)))
@@ -121,7 +120,10 @@ where
     E: Environment,
 {
     /// Returns `None` if another writer won the race to install a fence.
-    async fn acquire_owned_view(&self, space_id: &str) -> WriteOnceResult<Option<OwnedView<C, W>>> {
+    async fn acquire_owned_view(
+        &self,
+        space_id: &str,
+    ) -> WriteOnceResult<Option<OwnedView<C, W, E>>> {
         let view_slot = self.get_or_insert_view_slot(space_id);
         let mut installed = view_slot.lock().await;
         if let Some(ViewType::OwnedView(view)) = installed.as_ref() {
@@ -141,7 +143,7 @@ where
         &self,
         space_id: &str,
         observed: Option<WriteFence>,
-    ) -> WriteOnceResult<Option<OwnedView<C, W>>> {
+    ) -> WriteOnceResult<Option<OwnedView<C, W, E>>> {
         let space = Rc::<str>::from(space_id);
         let predecessor = observed
             .as_ref()
@@ -159,7 +161,7 @@ where
             .create_owned_view(
                 self.backing_cws.as_ref(),
                 space,
-                self.environment.as_ref(),
+                self.environment.clone(),
                 async move |view_config| {
                     let mut backing_cws = self.backing_cws.as_ref().clone();
                     let Some(fence) = backing_cws
@@ -228,15 +230,15 @@ where
     async fn with_view<T>(
         &self,
         space_id: &str,
-        operation: impl AsyncFn(&View<C, W>) -> WriteOnceResult<ViewOutcome<T>>,
+        operation: impl AsyncFn(&View<C, W>) -> WriteOnceResult<QueryOutcome<T>>,
     ) -> WriteOnceResult<T> {
         for _ in 0..MAX_ATTEMPTS {
             let Some(view) = self.get_view(space_id).await? else {
                 continue;
             };
             match operation(&view).await? {
-                ViewOutcome::Success(value) => return Ok(value),
-                ViewOutcome::Fenced => self.invalidate(space_id, view.version()).await,
+                QueryOutcome::Success(value) => return Ok(value),
+                QueryOutcome::Fenced => self.invalidate(space_id, view.version()).await,
             }
         }
         Err(WriteOnceError::BackendUnavailable(anyhow!(
@@ -247,8 +249,8 @@ where
 
 impl<C, W, E> WriteOnceSpace for FencedWriteOnceSpace<C, W, E>
 where
-    C: FencedConditionalWriteSpace + Clone,
-    W: WriteCache + 'static,
+    C: FencedConditionalWriteSpace + Clone + 'static,
+    W: WriteCache + Clone + 'static,
     E: Environment,
 {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
@@ -256,9 +258,15 @@ where
             let Some(view) = self.acquire_owned_view(space_id).await? else {
                 continue;
             };
-            match view.write(address, value.clone()).await? {
-                ViewOutcome::Success(()) => return Ok(()),
-                ViewOutcome::Fenced => self.invalidate(space_id, view.version()).await,
+            match view.write(address, value.clone()).await {
+                WriteOutcome::Complete(result) => return result,
+                WriteOutcome::InvalidateNotWritten => {
+                    self.invalidate(space_id, view.version()).await;
+                }
+                WriteOutcome::Invalidate(result) => {
+                    self.invalidate(space_id, view.version()).await;
+                    return result;
+                }
             }
         }
         Err(WriteOnceError::BackendUnavailable(anyhow!(

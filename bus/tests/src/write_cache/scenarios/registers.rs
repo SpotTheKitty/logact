@@ -55,6 +55,7 @@ mod defs {
         )
     }
 
+    #[derive(Clone)]
     struct ExistingCacheInstances<W> {
         cache: W,
         competing_takeover: Option<Hook>,
@@ -160,9 +161,10 @@ mod defs {
     }
 
     #[scenario]
-    pub async fn run_queries_flush_active_cache<F: WriteCacheTestFixture>(
-        fixture: &F,
-    ) -> Result<()> {
+    pub async fn run_queries_flush_active_cache<F: WriteCacheTestFixture>(fixture: &F) -> Result<()>
+    where
+        <F::Backing as ConformanceFixture>::Impl: 'static,
+    {
         for (space, tail) in [("flush on read", false), ("flush on tail", true)] {
             let mut cache = fixture.create_impl();
             let cache_instance_id = cache.create().await?;
@@ -202,7 +204,10 @@ mod defs {
     #[scenario]
     pub async fn run_write_through_drains_predecessor_cache<F: WriteCacheTestFixture>(
         fixture: &F,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        <F::Backing as ConformanceFixture>::Impl: 'static,
+    {
         let space = "recover a cache on takeover";
         let mut cache = fixture.create_impl();
         let predecessor = cache.create().await?;
@@ -252,11 +257,12 @@ mod defs {
     }
 
     #[scenario]
-    pub async fn run_write_through_keeps_fence_if_predecessor_is_missing<
-        F: WriteCacheTestFixture,
-    >(
+    pub async fn run_write_through_keeps_fence_if_predecessor_is_missing<F: WriteCacheTestFixture>(
         fixture: &F,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        <F::Backing as ConformanceFixture>::Impl: 'static,
+    {
         let space = "lost predecessor";
         let mut backing = fixture.backing().create_impl();
         let lost = WriteCacheId::random(&*fixture.get_env());
