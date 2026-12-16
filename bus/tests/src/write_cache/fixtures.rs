@@ -30,7 +30,7 @@ pub(crate) fn in_memory_cache_factory<C: Clone + 'static>(
 ) -> impl Fn(&CacheConfig) -> Result<InMemoryWriteCache<C>> {
     move |cache_config| match cache_config.backend.as_ref() {
         Some(Backend::InMemory(_)) => Ok(InMemoryWriteCache::new(storage.clone(), backing.clone())),
-        None => bail!("unsupported write cache config"),
+        Some(Backend::Xdb(_)) | None => bail!("unsupported write cache config"),
     }
 }
 
