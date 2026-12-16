@@ -252,8 +252,15 @@ impl<C: FencedConditionalWriteSpace + Clone, W: WriteCache, E: Environment>
 /// - `P` is pending.
 /// - `-` is open.
 ///
-/// The window assumption guarantees that every slot below the active window
-/// is occupied, including writes acknowledged by the cache.
+/// A new fence is installed before the view reads the tail, so the previous
+/// view can no longer write to backing storage.
+///
+/// Without a cache, the backing CWS enforces write-once semantics. With a
+/// cache, the view reserves one value per open slot.
+///
+/// The [window assumption](agentbus_api::WriteOnceSpace#window-assumption)
+/// guarantees that every slot below the active window is occupied, including
+/// writes acknowledged by the cache.
 struct WriteWindowState {
     window_size: NonZeroU64,
     // Inclusive lower bound of the active write window.

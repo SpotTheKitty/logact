@@ -78,6 +78,14 @@ pub struct Tail {
 ///
 /// The `space_id` parameter allows a single implementation to handle multiple
 /// logical spaces. Implementations route operations based on space_id.
+///
+/// [`Self::tail`] relies on the following window assumption.
+///
+/// # Window assumption
+///
+/// Before issuing a write at address `a`, writers sharing a space with window
+/// size `w` must ensure every address at least `w` slots below `a` has already
+/// been written.
 pub trait WriteOnceSpace {
     /// Write a value to the given address within a space.
     ///
@@ -102,17 +110,16 @@ pub trait WriteOnceSpace {
         address: u64,
     ) -> impl std::future::Future<Output = WriteOnceResult<Option<Bytes>>>;
 
-    /// The configured bound on the gap between the contiguous tail and the
-    /// highest written address plus one. Writers sharing a space must respect
-    /// this bound.
+    /// The configured window size for the [window assumption](Self#window-assumption).
     fn window_size(&self) -> NonZeroU64;
 
     /// Returns the contiguous tail and the written addresses beyond it.
     /// See [`Tail`] for an example.
     ///
-    /// The contiguous tail is the first unwritten address before which all
-    /// addresses are written. The implementation can limit its scan to the
-    /// last [`Self::window_size`] addresses.
+    /// The contiguous tail is the first unwritten address after the written
+    /// prefix. The [window assumption](Self#window-assumption) lets the
+    /// implementation scan only the [`Self::window_size`] addresses ending at
+    /// the highest written address.
     ///
     /// Addresses whose occupancy metadata expires count as unwritten; expiring
     /// only a payload leaves its address written. A window of 1 returns the
