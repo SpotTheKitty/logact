@@ -15,6 +15,7 @@ use agentbus_tests::conditional_write_space_emit_integration;
 use agentbus_tests::conditional_write_space_scenarios;
 use agentbus_tests::fixtures::IntegrationFixture;
 use agentbus_tests::fixtures::WriteOnceAgentBusV2GenericFixture;
+use agentbus_tests::write_cache::fixtures::IntegrationMemoryCacheFixture;
 use agentbus_tests::write_once_space::fixtures::FencedWriteOnceSpaceFixture;
 use agentbus_tests::write_once_space::fixtures::WriteOnceAdapterFixture;
 use agentbus_tests::write_once_space_emit_integration;
@@ -31,14 +32,14 @@ use super::*;
 // =============================================================================
 
 agentbus_scenarios!(agentbus_emit_integration, dynamo, WriteOnceAgentBusV2GenericFixture<WriteOnceAdapterFixture<DynamoConditionalWriteSpaceFixture>, WindowedSequencer>);
-agentbus_scenarios!(agentbus_emit_integration, bus_fenced_dynamo, WriteOnceAgentBusV2GenericFixture<FencedWriteOnceSpaceFixture<DynamoConditionalWriteSpaceFixture>, WindowedSequencer>);
+agentbus_scenarios!(agentbus_emit_integration, bus_fenced_dynamo, WriteOnceAgentBusV2GenericFixture<FencedWriteOnceSpaceFixture<IntegrationMemoryCacheFixture<DynamoConditionalWriteSpaceFixture>>, WindowedSequencer>);
 
 // =============================================================================
 // WriteOnceSpace tests
 // =============================================================================
 
 write_once_space_scenarios!(write_once_space_emit_integration, dynamo, WriteOnceAdapterFixture<DynamoConditionalWriteSpaceFixture>);
-write_once_space_scenarios!(write_once_space_emit_integration, wos_fenced_dynamo, FencedWriteOnceSpaceFixture<DynamoConditionalWriteSpaceFixture>);
+write_once_space_scenarios!(write_once_space_emit_integration, wos_fenced_dynamo, FencedWriteOnceSpaceFixture<IntegrationMemoryCacheFixture<DynamoConditionalWriteSpaceFixture>>);
 
 // =============================================================================
 // ConditionalWriteSpace tests

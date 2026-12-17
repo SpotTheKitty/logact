@@ -10,6 +10,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use agentbus_api::Environment;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::RetryConfig;
 use agentbus_api::WriteOnceSpace;
@@ -17,18 +18,19 @@ use agentbus_conditional_write_space::FencedWriteOnceSpace;
 use agentbus_conditional_write_space::FlaggedWriteOnceSpace;
 use agentbus_conditional_write_space::ViewFactory;
 use agentbus_conditional_write_space::WriteOnceSpaceAdapter;
-use agentbus_write_cache::InMemoryWriteCache;
 use agentbus_write_cache::InMemoryWriteCacheStorage;
 use agentbus_writeonce::RetryingWriteOnceSpace;
 use anyhow::Result;
 use conformance::ConformanceFixture;
 use conformance::TestConfig;
 use fbinit::FacebookInit;
+use rand::RngExt as _;
 
 use crate::conditional_write_space::fixtures::ConditionalWriteSpaceTestFixture;
 use crate::fixtures::IntegrationFixture;
 use crate::fixtures::SimulatorFixture;
 use crate::simulator::Simulator;
+use crate::write_cache::fixtures::WriteCacheTestFixture;
 use crate::write_cache::fixtures::in_memory_cache_factory;
 
 /// The `WriteOnceSpace`-specific view of a fixture: a `ConformanceFixture` whose
@@ -99,35 +101,45 @@ where
 
 pub mod simtest;
 
-type RetryingFencedSpace<C, E> =
-    RetryingWriteOnceSpace<FencedWriteOnceSpace<C, InMemoryWriteCache<C>, E>, E>;
+type RetryingFencedSpace<WC> = RetryingWriteOnceSpace<
+    FencedWriteOnceSpace<
+        <<WC as WriteCacheTestFixture>::Backing as ConformanceFixture>::Impl,
+        <WC as ConformanceFixture>::Impl,
+        <WC as ConformanceFixture>::Env,
+    >,
+    <WC as ConformanceFixture>::Env,
+>;
 
-/// Runs the write-once conformance contract against a fenced writer.
-pub struct FencedWriteOnceSpaceFixture<F> {
-    inner: F,
+/// Runs the write-once conformance contract against fenced writers whose write
+/// caches come from `WC`. Each new fence gets a cache or none at random.
+pub struct FencedWriteOnceSpaceFixture<WC> {
+    caches: Rc<WC>,
     retry: RetryConfig,
 }
 
-impl<F> ConformanceFixture for FencedWriteOnceSpaceFixture<F>
-where
-    F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace>,
-{
-    type Env = F::Env;
-    type Impl = RetryingFencedSpace<F::Impl, F::Env>;
+impl<WC: WriteCacheTestFixture + 'static> ConformanceFixture for FencedWriteOnceSpaceFixture<WC> {
+    type Env = WC::Env;
+    type Impl = RetryingFencedSpace<WC>;
 
     fn get_env(&self) -> Rc<Self::Env> {
-        self.inner.get_env()
+        self.caches.get_env()
     }
 
     fn create_impl(&self) -> Self::Impl {
-        let env = self.inner.get_env();
-        let inner = self.inner.create_impl();
-        let cache_factory =
-            in_memory_cache_factory(inner.clone(), InMemoryWriteCacheStorage::new(env.clone()));
+        let env = self.caches.get_env();
+        let config = self.caches.cache_config();
+        let policy_env = env.clone();
+        let cache_config_for = move |_: &str| {
+            policy_env
+                .with_rng(|rng| rng.random_bool(0.5))
+                .then(|| config.clone())
+        };
+        let caches = self.caches.clone();
+        let view_factory = ViewFactory::new(move |_| Ok(caches.create_impl()), cache_config_for);
         RetryingWriteOnceSpace::new(
             FencedWriteOnceSpace::new(
-                inner,
-                ViewFactory::new(cache_factory, |_| None),
+                self.caches.backing().create_impl(),
+                view_factory,
                 env.clone(),
             ),
             env,
@@ -136,9 +148,9 @@ where
     }
 }
 
-impl<F> SimulatorFixture for FencedWriteOnceSpaceFixture<F>
+impl<WC> SimulatorFixture for FencedWriteOnceSpaceFixture<WC>
 where
-    F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace> + SimulatorFixture,
+    WC: WriteCacheTestFixture + SimulatorFixture + 'static,
 {
     fn new(simulator: Simulator) -> Self {
         Self::try_new_with_config(simulator, &TestConfig::default())
@@ -147,19 +159,19 @@ where
 
     fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
         Ok(Self {
-            inner: F::try_new_with_config(simulator, config)?,
+            caches: Rc::new(WC::try_new_with_config(simulator, config)?),
             retry: config.retry_config(),
         })
     }
 }
 
-impl<F> IntegrationFixture for FencedWriteOnceSpaceFixture<F>
+impl<WC> IntegrationFixture for FencedWriteOnceSpaceFixture<WC>
 where
-    F: ConditionalWriteSpaceTestFixture<Impl: FencedConditionalWriteSpace> + IntegrationFixture,
+    WC: WriteCacheTestFixture + IntegrationFixture + 'static,
 {
     async fn new_async(fb: FacebookInit) -> Result<Self> {
         Ok(Self {
-            inner: F::new_async(fb).await?,
+            caches: Rc::new(WC::new_async(fb).await?),
             retry: TestConfig::default().retry_config(),
         })
     }

@@ -41,6 +41,7 @@ use crate::impls::fault_injecting_agentbus::FaultInjectingAgentBus;
 use crate::impls::latency_wrapper::LatencyWrapper;
 use crate::impls::retrying_agentbus::RetryingAgentBus;
 use crate::simulator::Simulator;
+use crate::write_cache::fixtures::MemoryCacheFixture;
 use crate::write_once_space::fixtures::FencedWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::HybridWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::simtest::AmbiguousOnceWriteOnceSpaceFixture;
@@ -576,10 +577,10 @@ pub type SpaceAmbiguousWriteOccupiedV2Windowed = WriteOnceAgentBusV2GenericFixtu
 
 /// Write-once buses over fenced conditional storage, with durable test outcomes.
 pub type SpaceFencedV2 = WriteOnceAgentBusV2GenericFixture<
-    FencedWriteOnceSpaceFixture<InMemoryConditionalWriteSpaceFixture>,
+    FencedWriteOnceSpaceFixture<MemoryCacheFixture<InMemoryConditionalWriteSpaceFixture>>,
 >;
 pub type SpaceFencedV2Windowed = WriteOnceAgentBusV2GenericFixture<
-    FencedWriteOnceSpaceFixture<InMemoryConditionalWriteSpaceFixture>,
+    FencedWriteOnceSpaceFixture<MemoryCacheFixture<InMemoryConditionalWriteSpaceFixture>>,
     WindowedSequencer,
 >;
 

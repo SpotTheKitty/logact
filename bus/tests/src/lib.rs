@@ -49,6 +49,8 @@ pub use fixtures::simtest::SpaceChanneledV2;
 pub use fixtures::simtest::SpaceChanneledV2Windowed;
 pub use fixtures::simtest::SpaceInMemoryV2;
 pub use fixtures::simtest::SpaceInMemoryV2Windowed;
+#[doc(hidden)]
+pub use paste;
 pub mod impls;
 pub mod variants;
 pub use agentbus_simulator as simulator;

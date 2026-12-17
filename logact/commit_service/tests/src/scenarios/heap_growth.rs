@@ -79,6 +79,9 @@ mod defs {
     use super::thread_live_bytes;
     use crate::fixtures::CommitServiceTestFixture;
 
+    // Exceed the view cache capacity while bounding the simulator's fence table.
+    const ROTATING_BUS_IDS: usize = 32_768;
+
     fn check_heap_counter() -> Result<()> {
         let before = thread_live_bytes();
         let probe = black_box(vec![0u8; 1 << 20]);
@@ -100,8 +103,7 @@ mod defs {
         reuse_id: bool,
     ) -> Result<()> {
         for id in ids {
-            // Exceed the view cache capacity while bounding the simulator's fence table.
-            let id = if reuse_id { 0 } else { id % 32_768 };
+            let id = if reuse_id { 0 } else { id % ROTATING_BUS_IDS };
             let response = bus
                 .poll(PollRequest {
                     bus_id: Some(BusId {
@@ -135,41 +137,47 @@ mod defs {
         fixture: &F,
         reuse_id: bool,
     ) -> Result<()> {
-        const MAX_POLLS: usize = 2_000_000;
         const BATCH: usize = 8192;
+        const MAX_POLLS: usize = 2_000_000 / BATCH * BATCH;
         const FLAT_BATCHES: usize = 32;
+        const ROTATING_PHASES: usize = ROTATING_BUS_IDS / BATCH;
         check_heap_counter()?;
         let env = fixture.get_env();
         let service = Rc::new(fixture.create_impl());
         let mut polls = 0;
-        let mut baseline = thread_live_bytes();
+        let phases = if reuse_id { 1 } else { ROTATING_PHASES };
+        let mut baselines = [thread_live_bytes(); ROTATING_PHASES];
         let mut flat_batches = 0;
-        // Discover a settled baseline from the workload, without knowing backend limits.
+        // Each phase can retain a different mix of cached and uncached views.
+        // Compare the same phase on successive trips through the bus IDs.
+        let phase = |start: usize| (start / BATCH) % phases;
         while polls < MAX_POLLS {
-            let end = (polls + BATCH).min(MAX_POLLS);
+            let baseline = &mut baselines[phase(polls)];
+            let end = polls + BATCH;
             run_poll_batch(&env, &service, polls..end, reuse_id).await?;
             polls = end;
             let current = thread_live_bytes();
-            flat_batches = if current == baseline {
+            flat_batches = if current == *baseline {
                 flat_batches + 1
             } else {
                 0
             };
-            baseline = current;
+            *baseline = current;
             if flat_batches == FLAT_BATCHES {
                 break;
             }
         }
         anyhow::ensure!(
             flat_batches == FLAT_BATCHES && MAX_POLLS - polls >= 4 * BATCH,
-            "retained heap did not converge with room for four validation batches within {MAX_POLLS} empty polls (reuse_id={reuse_id}), last sample {baseline} bytes at poll {polls}",
+            "retained heap did not converge with room for four validation batches within {MAX_POLLS} empty polls (reuse_id={reuse_id}), baselines {baselines:?} at poll {polls}",
         );
         let warmup = polls;
         let mut samples = [0; 4];
         for (batch, start) in (polls..MAX_POLLS).step_by(BATCH).enumerate() {
-            let end = (start + BATCH).min(MAX_POLLS);
+            let end = start + BATCH;
             run_poll_batch(&env, &service, start..end, reuse_id).await?;
             let current = thread_live_bytes();
+            let baseline = baselines[phase(start)];
             samples[batch % samples.len()] = current;
             anyhow::ensure!(
                 current <= baseline,
@@ -179,7 +187,7 @@ mod defs {
             );
         }
         eprintln!(
-            "retained heap (reuse_id={reuse_id}): {MAX_POLLS} polls, warmup {warmup}, baseline {baseline}, final samples {samples:?}"
+            "retained heap (reuse_id={reuse_id}): {MAX_POLLS} polls, warmup {warmup}, baselines {baselines:?}, final samples {samples:?}"
         );
         Ok(())
     }

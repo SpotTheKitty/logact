@@ -541,7 +541,7 @@ mod defs {
         assert_ne!(ia, ib, "every cache instance should get a new id");
         let expected = BTreeMap::from([
             (0, Bytes::new()),
-            (u64::MAX, Bytes::from_static(&[0, 255, 1])),
+            (i64::MAX as u64, Bytes::from_static(&[0, 255, 1])),
             (17, Bytes::from("hello")),
         ]);
         for (&address, value) in &expected {

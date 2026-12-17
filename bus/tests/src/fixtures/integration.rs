@@ -26,6 +26,7 @@ use tonic::transport::server::TcpIncoming;
 use super::IntegrationFixture;
 use super::WriteOnceAgentBusV2GenericFixture;
 use crate::conditional_write_space::fixtures::sqlite::SqliteConditionalWriteSpaceFixture;
+use crate::write_cache::fixtures::IntegrationMemoryCacheFixture;
 use crate::write_once_space::fixtures::FencedWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::HybridWriteOnceSpaceFixture;
 use crate::write_once_space::fixtures::WriteOnceAdapterFixture;
@@ -36,7 +37,7 @@ pub type SqliteAgentBusFixture = WriteOnceAgentBusV2GenericFixture<
 >;
 
 pub type SqliteFencedAgentBusFixture = WriteOnceAgentBusV2GenericFixture<
-    FencedWriteOnceSpaceFixture<SqliteConditionalWriteSpaceFixture>,
+    FencedWriteOnceSpaceFixture<IntegrationMemoryCacheFixture<SqliteConditionalWriteSpaceFixture>>,
     WindowedSequencer,
 >;
 

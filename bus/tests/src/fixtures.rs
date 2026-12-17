@@ -42,3 +42,14 @@ pub mod simtest;
 pub mod write_once_agentbus_v2_fixture;
 
 pub use write_once_agentbus_v2_fixture::WriteOnceAgentBusV2GenericFixture;
+
+/// A write-once bus over a fenced write-once space whose write caches come
+/// from the write cache fixture `WC`.
+pub type FencedBus<WC> = WriteOnceAgentBusV2GenericFixture<
+    crate::write_once_space::fixtures::FencedWriteOnceSpaceFixture<WC>,
+>;
+/// [`FencedBus`] with the windowed sequencer.
+pub type FencedBusWindowed<WC> = WriteOnceAgentBusV2GenericFixture<
+    crate::write_once_space::fixtures::FencedWriteOnceSpaceFixture<WC>,
+    agentbus_writeonce::WindowedSequencer,
+>;
