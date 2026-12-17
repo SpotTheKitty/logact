@@ -23,6 +23,7 @@ message CacheConfig {
   oneof backend {
     InMemoryCache in_memory = 1;
     XdbCache xdb = 2;
+    ChainedCache chained = 3;
   }
 }
 
@@ -31,4 +32,10 @@ message InMemoryCache {}
 // A regional XDB shard holding the cache tables.
 message XdbCache {
   string tier = 1;
+}
+
+// Replicates each entry down the listed caches, head first. Flushes and seals
+// go to the last cache.
+message ChainedCache {
+  repeated CacheConfig replicas = 1;
 }

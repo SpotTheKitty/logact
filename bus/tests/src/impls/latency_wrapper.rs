@@ -6,7 +6,7 @@
  */
 
 //! LatencyWrapper: injects the simulator's latency into the bottom-most
-//! AgentBus, WriteOnceSpace, ConditionalWriteSpace, and RequestGate
+//! AgentBus, WriteOnceSpace, ConditionalWriteSpace, WriteCache, and RequestGate
 //! implementations.
 
 use std::future::Future;
@@ -19,12 +19,17 @@ use agentbus_api::ConditionalWriteResult;
 use agentbus_api::ConditionalWriteSpace;
 use agentbus_api::FenceVersion;
 use agentbus_api::FencedConditionalWriteSpace;
+use agentbus_api::FencedSpaceId;
 use agentbus_api::FencedWriteOutcome;
 use agentbus_api::RequestContext;
 use agentbus_api::RequestGate;
 use agentbus_api::Tail;
 use agentbus_api::Version;
 use agentbus_api::VersionedValue;
+use agentbus_api::WriteCache;
+use agentbus_api::WriteCacheError;
+use agentbus_api::WriteCacheId;
+use agentbus_api::WriteCacheResult;
 use agentbus_api::WriteFence;
 use agentbus_api::WriteOnceError;
 use agentbus_api::WriteOnceResult;
@@ -70,6 +75,10 @@ fn write_once_timeout<R>() -> WriteOnceResult<R> {
 
 fn conditional_write_timeout<R>() -> ConditionalWriteResult<R> {
     Err(ConditionalWriteError::Timeout(anyhow!(TIMEOUT_MESSAGE)))
+}
+
+fn write_cache_timeout<R>() -> WriteCacheResult<R> {
+    Err(WriteCacheError::Unavailable(anyhow!(TIMEOUT_MESSAGE)))
 }
 
 impl<T: 'static> LatencyWrapper<T> {
@@ -255,6 +264,41 @@ impl<T: FencedConditionalWriteSpace + Clone + 'static> FencedConditionalWriteSpa
                 FencedWriteOutcome::FenceMismatch
             },
         )
+    }
+}
+
+impl<T: WriteCache + Clone + 'static> WriteCache for LatencyWrapper<T> {
+    async fn create(&self) -> WriteCacheResult<WriteCacheId> {
+        self.call(async move |cache| cache.create().await)
+            .await
+            .unwrap_or_else(write_cache_timeout)
+    }
+
+    async fn write(
+        &mut self,
+        id: &WriteCacheId,
+        target: &FencedSpaceId,
+        address: u64,
+        value: Bytes,
+    ) -> WriteCacheResult<()> {
+        let (id, target) = (id.clone(), target.clone());
+        self.call_mut(async move |mut cache| cache.write(&id, &target, address, value).await)
+            .await
+            .unwrap_or_else(write_cache_timeout)
+    }
+
+    async fn flush(&self, id: &WriteCacheId, seal: bool) -> WriteCacheResult<()> {
+        let id = id.clone();
+        self.call(async move |cache| cache.flush(&id, seal).await)
+            .await
+            .unwrap_or_else(write_cache_timeout)
+    }
+
+    async fn delete(&self, id: &WriteCacheId) -> WriteCacheResult<()> {
+        let id = id.clone();
+        self.call(async move |cache| cache.delete(&id).await)
+            .await
+            .unwrap_or_else(write_cache_timeout)
     }
 }
 

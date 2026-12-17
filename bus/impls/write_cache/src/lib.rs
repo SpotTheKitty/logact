@@ -5,9 +5,11 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+mod chained;
 mod in_memory;
 mod persist;
 
+pub use chained::ChainedWriteCache;
 pub use in_memory::InMemoryWriteCache;
 pub use in_memory::InMemoryWriteCacheStorage;
 pub use persist::persist_all;

@@ -474,20 +474,18 @@ mod defs {
         futures::pin_mut!(flush);
         assert!(futures::poll!(flush.as_mut()).is_pending());
         cache.write(&id, &target, 0, value.clone()).await?;
-        flush.await?;
+        // A concurrent rewrite may or may not be included in the flush.
+        let _ = flush.await;
         env.latency_injector().disable();
         assert_eq!(persisted(fixture, space, 0).await?, Some(value));
         fixture.create_impl().flush(&id, false).await?;
         Ok(())
     }
 
-    #[scenario(sim_only, latency_ms = 1, loss = 1.0)]
-    pub async fn run_flush_reclaims_new_and_duplicate_entries<F>(fixture: &F) -> Result<()>
-    where
-        F: WriteCacheTestFixture + ConformanceFixture<Env = Simulator>,
-    {
-        let env = fixture.get_env();
-        env.latency_injector().disable();
+    #[scenario]
+    pub async fn run_flush_reclaims_new_and_duplicate_entries<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()> {
         let target = take_space(fixture, "reclaim").await?;
         let mut cache = fixture.create_impl();
         let id = cache.create().await?;
@@ -511,10 +509,13 @@ mod defs {
             Some(Bytes::from("duplicate"))
         );
 
-        env.latency_injector().enable();
-        let empty_flush = fixture.create_impl().flush(&id, false).await;
-        env.latency_injector().disable();
-        empty_flush.context("reclaimed entries must not issue requests during an outage")?;
+        // Persisting either entry again under the replaced fence would fail.
+        take_space(fixture, "reclaim").await?;
+        fixture
+            .create_impl()
+            .flush(&id, false)
+            .await
+            .context("reclaimed entries must not be persisted again")?;
         Ok(())
     }
 

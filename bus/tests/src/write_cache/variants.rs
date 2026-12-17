@@ -15,5 +15,12 @@ macro_rules! write_cache_fixtures {
             wc_memory,
             sim
         ]);
+        $cb!([
+            $crate::write_cache::fixtures::ChainedCacheFixture<
+                $crate::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture,
+            >,
+            wc_chained_memory,
+            sim
+        ]);
     };
 }
