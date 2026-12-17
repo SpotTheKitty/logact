@@ -7,6 +7,7 @@
 
 #[conformance_macros::scenarios(write_cache_registers_list)]
 mod defs {
+    use std::cell::Cell;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::rc::Rc;
@@ -156,6 +157,92 @@ mod defs {
             ViewConfig::decode(fence.value.as_ref())?
                 .cache_instance
                 .is_none()
+        );
+        Ok(())
+    }
+
+    #[derive(Clone)]
+    struct CacheWithFlushHook<W> {
+        cache: W,
+        before_flush: Rc<dyn Fn() -> LocalBoxFuture<'static, WriteCacheResult<()>>>,
+    }
+
+    impl<W: WriteCache> WriteCache for CacheWithFlushHook<W> {
+        async fn create(&self) -> WriteCacheResult<WriteCacheId> {
+            self.cache.create().await
+        }
+
+        async fn write(
+            &mut self,
+            id: &WriteCacheId,
+            target: &FencedSpaceId,
+            address: u64,
+            value: Bytes,
+        ) -> WriteCacheResult<()> {
+            self.cache.write(id, target, address, value).await
+        }
+
+        async fn flush(&self, id: &WriteCacheId, seal: bool) -> WriteCacheResult<()> {
+            if !seal {
+                (self.before_flush)().await?;
+            }
+            self.cache.flush(id, seal).await
+        }
+
+        async fn delete(&self, id: &WriteCacheId) -> WriteCacheResult<()> {
+            self.cache.delete(id).await
+        }
+    }
+
+    #[scenario(sim_only)]
+    pub async fn run_background_flush_follows_write_notifications<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()>
+    where
+        F::Env: 'static,
+        <F::Backing as ConformanceFixture>::Impl: 'static,
+    {
+        let env = fixture.get_env();
+        let flushes = Rc::new(Cell::new(0));
+        let before_flush = {
+            let env = env.clone();
+            let flushes = flushes.clone();
+            Rc::new(move || -> LocalBoxFuture<'static, WriteCacheResult<()>> {
+                let env = env.clone();
+                let flushes = flushes.clone();
+                Box::pin(async move {
+                    env.sleep(Duration::from_millis(100)).await;
+                    flushes.set(flushes.get() + 1);
+                    Err(WriteCacheError::Unavailable(anyhow!("cache unavailable")))
+                })
+            })
+        };
+        let cache = fixture.create_impl();
+        let config = fixture.cache_config();
+        let factory = ViewFactory::new(
+            move |_| {
+                Ok(CacheWithFlushHook {
+                    cache: cache.clone(),
+                    before_flush: before_flush.clone(),
+                })
+            },
+            move |_| Some(config.clone()),
+        );
+        let mut writer =
+            FencedWriteOnceSpace::new(fixture.backing().create_impl(), factory, env.clone());
+
+        for address in 0..2 {
+            writer
+                .write("background flush", address, Bytes::from_static(b"value"))
+                .await?;
+        }
+        drop(writer);
+
+        env.sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            flushes.get(),
+            2,
+            "one flush request per completed cache write"
         );
         Ok(())
     }

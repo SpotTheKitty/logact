@@ -163,6 +163,7 @@ impl<C: FencedConditionalWriteSpace + Clone, W: WriteCache, E: Environment>
     where
         C: 'static,
         W: Clone + 'static,
+        E: 'static,
     {
         match self.admit(address, value) {
             WriteAdmission::AlreadyStored => {
@@ -197,22 +198,49 @@ impl<C: FencedConditionalWriteSpace + Clone, W: WriteCache, E: Environment>
             .await
     }
 
+    async fn flush_in_background(
+        cache: Rc<CacheInstance<W>>,
+        space_id: Rc<str>,
+        window_start: u64,
+    ) {
+        match cache.write_cache.flush(&cache.id, false).await {
+            Ok(()) => tracing::debug!(%space_id, window_start, "background cache flush complete"),
+            Err(WriteCacheError::AlreadyFenced(_) | WriteCacheError::NotFound) => {}
+            Err(error) => {
+                tracing::info!(%space_id, window_start, ?error, "background cache flush failed");
+            }
+        }
+    }
+
     async fn write_both(&self, address: u64, value: Bytes) -> WriteOutcome
     where
         C: 'static,
         W: Clone + 'static,
+        E: 'static,
     {
         let reader = self.reader.clone();
+        let environment = self.environment.clone();
+        let window_state = self.window_state.clone();
         let (reply, received) = oneshot::channel();
         let mut responses = WriteResponses::new(
             reader.backing.space_id.clone(),
             address,
-            self.window_state.clone(),
+            window_state.clone(),
             reply,
         );
 
         self.environment.spawn_local(async move {
-            let cache_rpc = Self::write_to_cache(&reader, address, value.clone()).fuse();
+            let cache_rpc = Self::write_to_cache(&reader, address, value.clone())
+                .inspect(|_| {
+                    // A cache write can land even if its RPC returns an error.
+                    let window_start = window_state.borrow().window_start;
+                    environment.spawn_local(Self::flush_in_background(
+                        reader.cache.clone(),
+                        reader.backing.space_id.clone(),
+                        window_start,
+                    ));
+                })
+                .fuse();
             let backing_rpc =
                 BackingOnlyViewWriter::write_to_backing(&reader.backing, address, value).fuse();
             futures::pin_mut!(cache_rpc, backing_rpc);

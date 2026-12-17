@@ -77,7 +77,7 @@ impl<C: Clone, E, W> Clone for FlaggedWriteOnceSpace<C, E, W> {
 impl<C, E, W> WriteOnceSpace for FlaggedWriteOnceSpace<C, E, W>
 where
     C: FencedConditionalWriteSpace + Clone + 'static,
-    E: Environment,
+    E: Environment + 'static,
     W: WriteCache + Clone + 'static,
 {
     fn window_size(&self) -> NonZeroU64 {

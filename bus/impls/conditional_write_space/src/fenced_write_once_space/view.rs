@@ -167,6 +167,7 @@ impl<C: FencedConditionalWriteSpace + Clone, W: WriteCache, E: Environment> View
     where
         C: 'static,
         W: Clone + 'static,
+        E: 'static,
     {
         match self {
             Self::BackingOnly(writer) => writer.write(address, value).await,

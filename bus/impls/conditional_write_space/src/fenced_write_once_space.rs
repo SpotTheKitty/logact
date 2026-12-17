@@ -251,7 +251,7 @@ impl<C, W, E> WriteOnceSpace for FencedWriteOnceSpace<C, W, E>
 where
     C: FencedConditionalWriteSpace + Clone + 'static,
     W: WriteCache + Clone + 'static,
-    E: Environment,
+    E: Environment + 'static,
 {
     async fn write(&mut self, space_id: &str, address: u64, value: Bytes) -> WriteOnceResult<()> {
         for _ in 0..MAX_ATTEMPTS {
