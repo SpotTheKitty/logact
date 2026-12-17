@@ -10,6 +10,8 @@ use std::rc::Rc;
 use agentbus_api::Environment;
 use agentbus_api::FencedConditionalWriteSpace;
 use agentbus_api::FencedSpaceId;
+use agentbus_api::NoopLogger;
+use agentbus_api::NoopMetrics;
 use agentbus_api::WriteCache;
 use agentbus_api::WriteCacheError;
 use agentbus_api::WriteCacheId;
@@ -21,6 +23,7 @@ use agentbus_conditional_write_space::storage_proto::cache_config::Backend;
 use agentbus_write_cache::ChainedWriteCache;
 use agentbus_write_cache::InMemoryWriteCache;
 use agentbus_write_cache::InMemoryWriteCacheStorage;
+use agentbus_write_cache::ObservableWriteCache;
 use anyhow::Result;
 use anyhow::bail;
 use bytes::Bytes;
@@ -423,5 +426,58 @@ where
 
     fn cache_config(&self) -> CacheConfig {
         self.caches.config()
+    }
+}
+
+/// Another fixture's cache handles wrapped in [`ObservableWriteCache`], so the
+/// write cache scenarios also run through the decorator.
+pub struct ObservableWriteCacheFixture<F> {
+    inner: F,
+}
+
+impl<F: SimulatorFixture> SimulatorFixture for ObservableWriteCacheFixture<F> {
+    fn new(simulator: Simulator) -> Self {
+        Self::try_new_with_config(simulator, &TestConfig::default())
+            .expect("the default config should be valid")
+    }
+
+    fn try_new_with_config(simulator: Simulator, config: &TestConfig) -> Result<Self> {
+        Ok(Self {
+            inner: F::try_new_with_config(simulator, config)?,
+        })
+    }
+}
+
+impl<F: WriteCacheTestFixture> ConformanceFixture for ObservableWriteCacheFixture<F> {
+    type Env = F::Env;
+    type Impl = ObservableWriteCache<F::Impl, F::Env>;
+
+    fn get_env(&self) -> Rc<Self::Env> {
+        self.inner.get_env()
+    }
+
+    fn create_impl(&self) -> Self::Impl {
+        ObservableWriteCache::new(
+            self.inner.create_impl(),
+            Rc::new(NoopMetrics),
+            Rc::new(NoopLogger),
+            self.inner.get_env(),
+        )
+    }
+}
+
+impl<F> WriteCacheTestFixture for ObservableWriteCacheFixture<F>
+where
+    F: WriteCacheTestFixture,
+    <F::Backing as ConformanceFixture>::Impl: 'static,
+{
+    type Backing = F::Backing;
+
+    fn backing(&self) -> &Self::Backing {
+        self.inner.backing()
+    }
+
+    fn cache_config(&self) -> CacheConfig {
+        self.inner.cache_config()
     }
 }

@@ -12,7 +12,7 @@ conformance::define_driver! {
     $,
     root = agentbus_tests,
     module = write_cache,
-    scenario_mods = [registers],
+    scenario_mods = [registers, observability],
     fixtures = write_cache_fixtures,
     suite = write_cache,
 }

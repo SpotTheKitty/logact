@@ -30,6 +30,15 @@ macro_rules! write_cache_fixtures {
             sim
         ] $(, $ctx)?);
         $cb!([
+            $crate::write_cache::fixtures::ObservableWriteCacheFixture<
+                $crate::write_cache::fixtures::MemoryCacheFixture<
+                    $crate::conditional_write_space::fixtures::simtest::InMemoryConditionalWriteSpaceFixture,
+                >,
+            >,
+            wc_observable_memory,
+            sim
+        ] $(, $ctx)?);
+        $cb!([
             $crate::write_cache::fixtures::IntegrationMemoryCacheFixture<
                 $crate::conditional_write_space::fixtures::sqlite::SqliteConditionalWriteSpaceFixture,
             >,
