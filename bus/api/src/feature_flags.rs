@@ -17,6 +17,9 @@ pub struct FeatureFlags {
     /// Retain storage metadata keys without a TTL. Enable only after the
     /// backend permits non-expiring metadata writes.
     pub enable_metadata_keys_without_ttl: bool,
+    /// Give new writer fences a write cache instance of the server's configured
+    /// type. Requires `enable_fenced_write_once_space`.
+    pub enable_write_cache: bool,
 }
 
 impl Default for FeatureFlags {
@@ -25,6 +28,7 @@ impl Default for FeatureFlags {
             enable_commit_buffering: true,
             enable_fenced_write_once_space: false,
             enable_metadata_keys_without_ttl: false,
+            enable_write_cache: false,
         }
     }
 }

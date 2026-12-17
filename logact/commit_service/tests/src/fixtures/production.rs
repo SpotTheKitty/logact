@@ -95,6 +95,7 @@ impl ConformanceFixture for FeatureFlagProductionFixture {
             enable_commit_buffering: buffering,
             enable_fenced_write_once_space: _,
             enable_metadata_keys_without_ttl: _,
+            enable_write_cache: _,
         } = env.feature_flags();
         let bus = self.bus_fixture.create_impl();
         let storage = self.storage.clone();
