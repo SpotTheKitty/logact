@@ -7,9 +7,11 @@
 
 mod chained;
 mod in_memory;
+mod observable_write_cache;
 mod persist;
 
 pub use chained::ChainedWriteCache;
 pub use in_memory::InMemoryWriteCache;
 pub use in_memory::InMemoryWriteCacheStorage;
+pub use observable_write_cache::ObservableWriteCache;
 pub use persist::persist_all;
