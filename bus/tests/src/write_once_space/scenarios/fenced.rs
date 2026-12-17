@@ -122,6 +122,26 @@ mod defs {
         }
     }
 
+    /// Writes a filler at `address` until the address holds a value.
+    async fn fill(space: &mut impl WriteOnceSpace, address: u64) -> WriteOnceResult<()> {
+        let value = Bytes::from(format!("fill:{address}"));
+        loop {
+            match space.write("bus", address, value.clone()).await {
+                Ok(()) | Err(WriteOnceError::AddressAlreadyExists(_)) => return Ok(()),
+                Err(
+                    WriteOnceError::AmbiguousWrite(_)
+                    | WriteOnceError::Timeout(_)
+                    | WriteOnceError::BackendUnavailable(_),
+                ) => {}
+                Err(
+                    error @ (WriteOnceError::DataExpired(_) | WriteOnceError::InternalError(_)),
+                ) => {
+                    return Err(error);
+                }
+            }
+        }
+    }
+
     // These writers have an address to themselves. Retry the same value after
     // an ambiguous reply and verify the bytes if the retry finds it occupied.
     async fn write_exclusive(
@@ -167,19 +187,30 @@ mod defs {
         let writes = (0..WRITERS).map(|writer| {
             let mut space = fixture.create_impl();
             async move {
-                let mut results = Vec::new();
+                let window_size = space.window_size().get();
+                let mut results: Vec<(u64, Bytes, WriteOnceResult<()>)> = Vec::new();
                 for address in 0..ADDRESSES {
+                    // The window assumption needs the address a window back written.
+                    // It is if our write there succeeded or found it taken; else fill it.
+                    if let Some(behind) = address.checked_sub(window_size)
+                        && !matches!(
+                            results[behind as usize].2,
+                            Ok(()) | Err(WriteOnceError::AddressAlreadyExists(_))
+                        )
+                    {
+                        fill(&mut space, behind).await?;
+                    }
                     let value = Bytes::from(format!("{writer}:{address}"));
                     let result = space.write("bus", address, value.clone()).await;
                     results.push((address, value, result));
                 }
-                results
+                anyhow::Ok(results)
             }
         });
         let results: Vec<_> = stream::iter(writes)
             .buffer_unordered(WRITERS as usize)
-            .collect()
-            .await;
+            .try_collect()
+            .await?;
 
         fixture.get_env().latency_injector().disable();
         let reader = fixture.create_impl();
