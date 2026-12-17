@@ -403,9 +403,10 @@ mod defs {
     }
 
     /// Writers race for the same addresses, each with its own values, through
-    /// lossy storage with retries. A writer that sees `AmbiguousWrite` reads the
-    /// address back to learn whether it won. Each address has exactly one winner,
-    /// whose value is stored, and no transient error reaches a writer.
+    /// lossy storage with retries. Each writer fills the current address before
+    /// advancing, reading back conflicts and ambiguous writes to identify the
+    /// winner. Each address has exactly one winner, whose value is stored, and
+    /// no transient error reaches a writer.
     #[scenario(sim_only, latency_ms = 65000, zipf = 1.2, loss = 0.05, retry)]
     pub async fn run_test_racing_writers_with_retry<F>(fixture: &F) -> Result<()>
     where
@@ -422,20 +423,33 @@ mod defs {
                 env.spawn(async move {
                     let mut won = Vec::new();
                     for address in 0..ADDRESSES {
-                        match space
-                            .write(DEFAULT_SPACE, address, value(writer, address))
-                            .await
-                        {
-                            Ok(()) => won.push(address),
-                            Err(WriteOnceError::AddressAlreadyExists(_)) => {}
-                            Err(WriteOnceError::AmbiguousWrite(_)) => {
-                                if space.read(DEFAULT_SPACE, address).await?
-                                    == Some(value(writer, address))
-                                {
+                        let value = value(writer, address);
+                        loop {
+                            match space.write(DEFAULT_SPACE, address, value.clone()).await {
+                                Ok(()) => {
                                     won.push(address);
+                                    break;
                                 }
+                                Err(
+                                    error @ (WriteOnceError::AddressAlreadyExists(_)
+                                    | WriteOnceError::AmbiguousWrite(_)),
+                                ) => {
+                                    let stored = space.read(DEFAULT_SPACE, address).await?;
+                                    ensure!(
+                                        stored.is_some()
+                                            || matches!(error, WriteOnceError::AmbiguousWrite(_)),
+                                        "address {address} reported occupied but is empty"
+                                    );
+                                    let Some(stored) = stored else {
+                                        continue;
+                                    };
+                                    if stored == value {
+                                        won.push(address);
+                                    }
+                                    break;
+                                }
+                                Err(error) => bail!("writer {writer}: {error:#}"),
                             }
-                            Err(error) => bail!("writer {writer}: {error:#}"),
                         }
                     }
                     Ok(won)
