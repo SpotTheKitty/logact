@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
 use std::rc::Rc;
+use std::time::Duration;
 
 use agentbus_api::ConditionalWriteResult;
 use agentbus_api::Environment;
@@ -48,10 +49,14 @@ impl<C, W> Clone for CacheBackedViewReader<C, W> {
 
 impl<C: FencedConditionalWriteSpace, W: WriteCache> CacheBackedViewReader<C, W> {
     pub(super) async fn read(&self, address: u64) -> WriteOnceResult<QueryOutcome<Option<Bytes>>> {
-        match self.flush().await {
-            Ok(()) => self.backing.read(address).await,
-            Err(error) => self.backing.finish_query(Err(error)).await,
+        let flush = self.flush().await;
+        let result = self.backing.read(address).await?;
+        // A flush can fail on a different address. A backing hit is still
+        // usable, but a miss could mean the value is still in cache.
+        if matches!(result, QueryOutcome::Success(None)) {
+            flush?;
         }
+        Ok(result)
     }
 
     pub(super) async fn tail(&self) -> WriteOnceResult<QueryOutcome<Tail>> {
@@ -234,11 +239,16 @@ impl<C: FencedConditionalWriteSpace + Clone, W: WriteCache, E: Environment>
                 .inspect(|_| {
                     // A cache write can land even if its RPC returns an error.
                     let window_start = window_state.borrow().window_start;
-                    environment.spawn_local(Self::flush_in_background(
+                    let flush = Self::flush_in_background(
                         reader.cache.clone(),
                         reader.backing.space_id.clone(),
                         window_start,
-                    ));
+                    );
+                    let delay = environment.sleep(Duration::from_secs(1));
+                    environment.spawn_local(async move {
+                        delay.await;
+                        flush.await;
+                    });
                 })
                 .fuse();
             let backing_rpc =

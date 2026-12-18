@@ -13,6 +13,7 @@ mod defs {
     use std::rc::Rc;
     use std::time::Duration;
 
+    use agentbus_api::Clock;
     use agentbus_api::ConditionalWriteError;
     use agentbus_api::ConditionalWriteSpace;
     use agentbus_api::Environment;
@@ -203,6 +204,7 @@ mod defs {
         <F::Backing as ConformanceFixture>::Impl: 'static,
     {
         let env = fixture.get_env();
+        let writes_started_at = env.with_clock(Clock::monotonic_time);
         let flushes = Rc::new(Cell::new(0));
         let before_flush = {
             let env = env.clone();
@@ -211,6 +213,12 @@ mod defs {
                 let env = env.clone();
                 let flushes = flushes.clone();
                 Box::pin(async move {
+                    assert!(
+                        env.with_clock(Clock::monotonic_time)
+                            .duration_since(writes_started_at)
+                            >= Duration::from_secs(1),
+                        "a background flush must wait one second"
+                    );
                     env.sleep(Duration::from_millis(100)).await;
                     flushes.set(flushes.get() + 1);
                     Err(WriteCacheError::Unavailable(anyhow!("cache unavailable")))
@@ -285,6 +293,56 @@ mod defs {
                 .write(&cache_instance_id, &target, 1, Bytes::new())
                 .await?;
         }
+        Ok(())
+    }
+
+    #[scenario]
+    pub async fn run_read_uses_backing_hit_after_flush_failure<F: WriteCacheTestFixture>(
+        fixture: &F,
+    ) -> Result<()>
+    where
+        <F::Backing as ConformanceFixture>::Impl: 'static,
+    {
+        let space = "failed flush on read";
+        let mut backing = fixture.backing().create_impl();
+        let mut cache = fixture.create_impl();
+        let id = cache.create().await?;
+        let fence = backing
+            .write_fence(space, None, cache_fence_value(fixture, &id))
+            .await?
+            .context("failed to install the cache's fence")?;
+        let stored = Bytes::from_static(b"backing value");
+        backing
+            .write(space, 0, None, stored.clone())
+            .await?
+            .context("failed to store the backing value")?;
+        let target = FencedSpaceId {
+            space_id: space.to_owned(),
+            fence_version: fence.version,
+        };
+        cache
+            .write(&id, &target, 1, Bytes::from_static(b"cached value"))
+            .await?;
+        let factory = ViewFactory::new(
+            move |_| {
+                Ok(CacheWithFlushHook {
+                    cache: cache.clone(),
+                    before_flush: Rc::new(|| {
+                        Box::pin(async {
+                            Err(WriteCacheError::Unavailable(anyhow!("flush conflict")))
+                        })
+                    }),
+                })
+            },
+            |_| None,
+        );
+        let reader = FencedWriteOnceSpace::new(backing, factory, fixture.get_env());
+
+        assert_eq!(reader.read(space, 0).await?, Some(stored));
+        assert!(matches!(
+            reader.read(space, 1).await,
+            Err(WriteOnceError::BackendUnavailable(_))
+        ));
         Ok(())
     }
 
